@@ -1,0 +1,421 @@
+name: cap
+# One capture per run, dispatched by watch.yml for each live account it finds.
+# Own concurrency group per account and own state key cap-<account>.json, so up
+# to five captures run side by side without fighting over state.
+on:
+  workflow_dispatch:
+    inputs:
+      account:
+        description: "account to record"
+        required: true
+        default: ""
+      room:
+        description: "live room id"
+        required: true
+        default: ""
+permissions:
+  contents: write
+  id-token: write
+env:
+  TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN_REC }}
+  TG_API_ID: ${{ secrets.TG_API_ID }}
+  TG_API_HASH: ${{ secrets.TG_API_HASH }}
+  CHATS: "5944470754 1030104024"
+  WORKER_URL: "https://silent-bush-d4fb.hollogollo9090-635.workers.dev"
+  STATE_KEY: ${{ secrets.TELEGRAM_TOKEN_REC }}
+  MAXSECS: "5400"
+  MAXBYTES: "1900000000"
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  LIVE_ACCOUNT: ${{ github.event.inputs.account }}
+  LIVE_ROOM: ${{ github.event.inputs.room }}
+  DRY: "no"
+concurrency:
+  group: cap-${{ github.event.inputs.account }}
+  cancel-in-progress: false
+jobs:
+  cap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: state pull
+        run: |
+          mkdir -p state
+          python3 state.py pull || echo "state pull failed, continuing"
+      - name: cache
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/bin/telegram-bot-api
+          key: botapi-bin-v1
+      - name: setup
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core jq
+          python3 -m pip install -q -U yt-dlp
+      - name: record
+        if: env.LIVE_ACCOUNT != '' && env.DRY != 'yes'
+        timeout-minutes: 100
+        run: |
+          mkdir -p /tmp/rec
+          python3 - <<'PYG'
+          import datetime, os
+          import state
+          acct = os.environ.get('LIVE_ACCOUNT', '')
+          room = os.environ.get('LIVE_ROOM', '')
+          mine = os.environ.get('GITHUB_RUN_ID', '')
+          cur = state.get('cap-' + acct + '.json') or {}
+          other = str(cur.get('run_id') or '')
+          same_room = str(cur.get('room') or '') == room
+          fresh = False
+          try:
+              t = datetime.datetime.strptime(cur.get('started_at') or '', '%Y-%m-%dT%H:%M:%SZ')
+              fresh = (datetime.datetime.utcnow() - t).total_seconds() < 6000
+          except Exception:
+              pass
+          if other and other != mine and same_room and fresh:
+              print('another capture already owns %s room %s (run %s), leaving it alone' % (acct, room, other))
+              open('/tmp/rec/skip', 'w').write('1')
+          PYG
+          if [ -f /tmp/rec/skip ]; then exit 0; fi
+          python3 - <<'PYC'
+          import json, os, datetime
+          rec = {'account': os.environ.get('LIVE_ACCOUNT',''), 'room': os.environ.get('LIVE_ROOM',''),
+                 'started_at': datetime.datetime.utcnow().replace(microsecond=0).isoformat()+'Z',
+                 'run_id': os.environ.get('GITHUB_RUN_ID','')}
+          json.dump(rec, open('state/current.json','w'), indent=1)
+          try:
+              import state
+              print('store cap=%s current=%s' % (state.put('cap-' + rec['account'] + '.json', rec), state.put('current.json', rec)))
+          except Exception as e:
+              print('store current.json failed: %s' % e)
+          print('current.json written for ' + rec['account'])
+          PYC
+          git config user.name "watch-bot"
+          git config user.email "watch-bot@users.noreply.github.com"
+          git add state/current.json || true
+          git commit -m "recording: $LIVE_ACCOUNT $LIVE_ROOM" || true
+          git push || (git pull --rebase --autostash -q && git push) || true
+          cat > /tmp/getflv.py <<'PYF'
+          import json, os, urllib.request
+          rid = (os.environ.get('LIVE_ROOM') or '').strip()
+          out = ''
+          if rid:
+              url = 'https://webcast.tiktok.com/webcast/room/info/?aid=1988&room_id=' + rid
+              hdr = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+                     'Referer': 'https://www.tiktok.com/', 'Accept': 'application/json, text/plain, */*',
+                     'Accept-Language': 'en-US,en;q=0.9'}
+              try:
+                  d = json.load(urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=20))
+                  data = d.get('data') or {}
+                  su = (data.get('stream_url') or {})
+                  print('api status_code=%r room_status=%r has_sdk=%r flv_map=%d' % (
+                      d.get('status_code'), data.get('status'),
+                      bool((su.get('live_core_sdk_data') or {}).get('pull_data')), len(su.get('flv_pull_url') or {})), flush=True)
+                  core = ((su.get('live_core_sdk_data') or {}).get('pull_data') or {}).get('stream_data')
+                  if core:
+                      j = json.loads(core)
+                      main = (((j.get('data') or {}).get('origin') or {}).get('main') or {})
+                      out = main.get('flv') or ''
+                      print('origin flv present=%r hls present=%r' % (bool(main.get('flv')), bool(main.get('hls'))), flush=True)
+                  if not out:
+                      f = su.get('flv_pull_url') or {}
+                      for k in ['FULL_HD1', 'HD1', 'SD1', 'SD2']:
+                          if f.get(k):
+                              out = f[k]
+                              break
+              except Exception as e:
+                  print('roominfo error %s %s' % (type(e).__name__, str(e)[:80]), flush=True)
+          print('URL=' + out)
+          PYF
+          cat > /tmp/capture.sh <<'SHF'
+          try_capture() {
+            rm -f /tmp/rec/rec.flv
+            ffmpeg -y -loglevel warning -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -i "$1" -t "$MAXSECS" -c copy /tmp/rec/rec.flv > /tmp/rec/ff.log 2>&1 &
+            pid=$!
+            i=0
+            while [ $i -lt 18 ]; do
+              sleep 5
+              if [ -s /tmp/rec/rec.flv ]; then break; fi
+              if ! kill -0 $pid 2>/dev/null; then break; fi
+              i=$((i+1))
+            done
+            if [ ! -s /tmp/rec/rec.flv ]; then
+              kill $pid 2>/dev/null || true
+              wait $pid 2>/dev/null || true
+              echo "no data from this url in 90s"
+              return 1
+            fi
+            echo "capture started, bytes so far $(wc -c < /tmp/rec/rec.flv)"
+            n=0
+            lastsz=0
+            stall=0
+            while kill -0 $pid 2>/dev/null; do
+              sleep 10
+              n=$((n+1))
+              cursz=$(wc -c < /tmp/rec/rec.flv 2>/dev/null || echo 0)
+              if [ "$cursz" = "$lastsz" ]; then
+                stall=$((stall+1))
+              else
+                stall=0
+                lastsz=$cursz
+              fi
+              if [ "$stall" -ge 45 ]; then
+                echo "stream stalled for $((stall*10))s, ending capture at $cursz bytes"
+                kill -INT $pid 2>/dev/null || true
+                sleep 5
+                kill -9 $pid 2>/dev/null || true
+                break
+              fi
+              if [ $((n % 12)) -eq 0 ]; then
+                PYTHONPATH="$PWD" python3 /tmp/sizeupd.py "$(wc -c < /tmp/rec/rec.flv 2>/dev/null || echo 0)"
+                git add state/current.json || true
+                git commit -m "size: $LIVE_ACCOUNT" || true
+                git push || (git pull --rebase --autostash -q && git push) || true
+                echo "size update bytes=$(wc -c < /tmp/rec/rec.flv 2>/dev/null || echo 0)"
+              fi
+              if [ "$(python3 /tmp/stopcheck.py 2>/dev/null)" = "stop" ]; then
+                echo "stop requested, ending capture"
+                kill -INT $pid 2>/dev/null || true
+                sleep 5
+                kill -9 $pid 2>/dev/null || true
+                break
+              fi
+            done
+            wait $pid 2>/dev/null || true
+            echo "capture ended, bytes $(wc -c < /tmp/rec/rec.flv 2>/dev/null || echo 0)"
+            return 0
+          }
+          SHF
+          cat > /tmp/stopcheck.py <<'PYQ'
+          import base64, json, os, sys, urllib.request
+          sys.path.insert(0, os.getcwd())
+          rid = os.environ.get('GITHUB_RUN_ID', '')
+          j = None
+          try:
+              import state
+              j = state.get('stop.json')
+          except Exception:
+              j = None
+          if j is None:
+              repo = os.environ.get('GITHUB_REPOSITORY', '')
+              tok = os.environ.get('GH_TOKEN', '')
+              req = urllib.request.Request(
+                  'https://api.github.com/repos/%s/contents/state/stop.json?ref=main' % repo,
+                  headers={'authorization': 'Bearer ' + tok, 'accept': 'application/vnd.github+json', 'user-agent': 'watch'})
+              try:
+                  d = json.load(urllib.request.urlopen(req, timeout=15))
+                  j = json.loads(base64.b64decode(d.get('content') or '').decode())
+              except Exception:
+                  j = None
+          print('stop' if j and str(j.get('run_id')) == str(rid) else 'go')
+          PYQ
+          cat > /tmp/sizeupd.py <<'PYB'
+          import json, sys, os
+          import state
+          key = 'cap-' + (os.environ.get('LIVE_ACCOUNT') or '') + '.json'
+          d = state.get(key) or {}
+          d['bytes'] = int(sys.argv[1] or 0)
+          state.put(key, d)
+          cur = state.get('current.json') or {}
+          if (cur.get('account') or '') == (d.get('account') or ''):
+              cur['bytes'] = d['bytes']
+              state.put('current.json', cur)
+          try:
+              json.dump(d, open('state/current.json', 'w'), indent=1)
+          except Exception:
+              pass
+          PYB
+          . /tmp/capture.sh
+          got=0
+          u1=$(timeout 45 python3 /tmp/getflv.py | sed -n 's/^URL=//p')
+          echo "source=roominfo url_len=${#u1}"
+          if [ -n "$u1" ]; then if try_capture "$u1"; then got=1; fi; fi
+          if [ "$got" = "0" ]; then
+            u2=$(timeout 90 yt-dlp -f flv-hd -g "https://www.tiktok.com/@${LIVE_ACCOUNT}/live" 2>/dev/null | head -1)
+            echo "source=flv-hd url_len=${#u2}"
+            if [ -n "$u2" ]; then if try_capture "$u2"; then got=1; fi; fi
+          fi
+          if [ "$got" = "0" ]; then
+            u3=$(timeout 90 yt-dlp -f "bv*+ba/b" -g "https://www.tiktok.com/@${LIVE_ACCOUNT}/live" 2>/dev/null | head -1)
+            echo "source=bv+ba url_len=${#u3}"
+            if [ -n "$u3" ]; then if try_capture "$u3"; then got=1; fi; fi
+          fi
+          echo "capture_success=$got"
+          if [ "$got" = "1" ] && [ -s /tmp/rec/rec.flv ]; then
+            ffmpeg -y -loglevel error -i /tmp/rec/rec.flv -c copy -movflags +faststart /tmp/rec/rec.mp4 || cp /tmp/rec/rec.flv /tmp/rec/rec.mp4
+            flv="captured"
+          else
+            flv=""
+          fi
+          ls -l /tmp/rec || true
+      - name: fit
+        if: env.LIVE_ACCOUNT != ''
+        run: |
+          f=/tmp/rec/rec.mp4
+          [ -s "$f" ] || { echo "no file"; exit 0; }
+          sz=$(wc -c < "$f")
+          echo "size=$sz max=$MAXBYTES"
+          if [ "$sz" -gt "$MAXBYTES" ]; then
+            echo "over ceiling: re-encode 720p crf30"
+            ffmpeg -y -loglevel error -i "$f" -vf "scale=-2:720" -c:v libx264 -preset veryfast -crf 30 -c:a aac -b:a 96k /tmp/rec/small.mp4 || true
+            if [ -s /tmp/rec/small.mp4 ]; then mv /tmp/rec/small.mp4 "$f"; fi
+            sz=$(wc -c < "$f"); echo "after_720p=$sz"
+          fi
+          if [ "$sz" -gt "$MAXBYTES" ]; then
+            echo "still over ceiling: re-encode 480p crf32"
+            ffmpeg -y -loglevel error -i "$f" -vf "scale=-2:480" -c:v libx264 -preset veryfast -crf 32 -c:a aac -b:a 64k /tmp/rec/small2.mp4 || true
+            if [ -s /tmp/rec/small2.mp4 ]; then mv /tmp/rec/small2.mp4 "$f"; fi
+            sz=$(wc -c < "$f"); echo "after_480p=$sz"
+          fi
+          if [ "$sz" -gt "$MAXBYTES" ]; then
+            echo "still over ceiling: splitting"
+            dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$f")
+            n=$(python3 -c "import math;print(max(2,math.ceil($sz/$MAXBYTES)))")
+            seg=$(python3 -c "print(max(60,int($dur/$n)+1))")
+            echo "parts=$n seg=${seg}s"
+            mkdir -p /tmp/rec/parts
+            ffmpeg -y -loglevel error -i "$f" -c copy -f segment -segment_time "$seg" -reset_timestamps 1 /tmp/rec/parts/part%02d.mp4
+          fi
+          echo "final=$(wc -c < "$f") parts=$(ls /tmp/rec/parts/*.mp4 2>/dev/null | wc -l)"
+      - name: sheet
+        if: env.LIVE_ACCOUNT != ''
+        run: |
+          f=/tmp/rec/rec.mp4
+          if [ ! -s "$f" ]; then echo "no recording file, skipping sheet"; exit 0; fi
+          dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$f")
+          echo "duration=$dur"
+          i=0
+          for p in 5 16 27 38 49 61 72 83 94; do
+            t=$(awk -v d="$dur" -v p="$p" 'BEGIN{printf "%.1f", d*p/100}')
+            awk -v t="$t" 'BEGIN{m=int(t/60); s=int(t-m*60); printf "%02d:%02d", m, s}' > "/tmp/rec/l${i}.txt"
+            ffmpeg -y -loglevel error -ss "$t" -i "$f" -frames:v 1 -vf "scale=426:-2,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:textfile=/tmp/rec/l${i}.txt:x=8:y=8:fontsize=22:fontcolor=white:box=1:boxcolor=black@0.6" "/tmp/rec/f${i}.jpg" || echo "frame $i failed"
+            i=$((i+1))
+          done
+          if [ -s /tmp/rec/f8.jpg ]; then
+            ffmpeg -y -loglevel error -i /tmp/rec/f0.jpg -i /tmp/rec/f1.jpg -i /tmp/rec/f2.jpg -i /tmp/rec/f3.jpg -i /tmp/rec/f4.jpg -i /tmp/rec/f5.jpg -i /tmp/rec/f6.jpg -i /tmp/rec/f7.jpg -i /tmp/rec/f8.jpg -filter_complex "xstack=inputs=9:layout=0_0|w0_0|w0+w1_0|0_h0|w0_h0|w0+w1_h0|0_h0+h3|w0_h0+h3|w0+w1_h0+h3" /tmp/rec/sheet.jpg || echo "xstack failed"
+          fi
+          if [ -s /tmp/rec/sheet.jpg ]; then ls -l /tmp/rec/sheet.jpg; else echo "no sheet produced"; fi
+      - name: send
+        if: env.LIVE_ACCOUNT != ''
+        run: |
+          if [ ! -s /tmp/rec/rec.mp4 ]; then echo "nothing to send"; exit 0; fi
+          files=$(ls /tmp/rec/parts/*.mp4 2>/dev/null | sort)
+          if [ -z "$files" ]; then files=/tmp/rec/rec.mp4; fi
+          n=$(echo "$files" | wc -l)
+          echo "sending parts=$n"
+          /usr/local/bin/telegram-bot-api --api-id="$TG_API_ID" --api-hash="$TG_API_HASH" --local --http-port=8081 > /tmp/botapi.log 2>&1 &
+          sleep 8
+          okall=1
+          i=0
+          for f in $files; do
+            i=$((i+1))
+            info=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -show_entries format=duration -of json "$f")
+            w=$(echo "$info" | jq -r '.streams[0].width'); h=$(echo "$info" | jq -r '.streams[0].height'); d=$(echo "$info" | jq -r '(.format.duration|tonumber|floor)')
+            cap="$LIVE_ACCOUNT"
+            if [ "$n" -gt 1 ]; then cap="$LIVE_ACCOUNT part $i/$n"; fi
+            echo "meta part=$i/${n} ${w}x${h} ${d}s bytes=$(wc -c < "$f")"
+            ffmpeg -y -loglevel error -ss 3 -i "$f" -frames:v 1 -vf scale=320:-2 /tmp/rec/thumb.jpg || true
+            for c in $CHATS; do
+              echo "chat $c video $i/$n:"
+              r=$(curl -s -F video=@"$f" -F thumbnail=@/tmp/rec/thumb.jpg -F width=$w -F height=$h -F duration=$d -F supports_streaming=true -F caption="$cap" "http://localhost:8081/bot$TELEGRAM_TOKEN/sendVideo?chat_id=$c")
+              echo "$r" | jq -c '{ok, id:.result.message_id, w:.result.video.width, h:.result.video.height, d:.result.video.duration, size:.result.video.file_size}'
+              echo "$r" | grep -q '"ok":true' || okall=0
+            done
+          done
+          for c in $CHATS; do
+            echo "chat $c sheet:"
+            r=$(curl -s -F photo=@/tmp/rec/sheet.jpg -F caption="$LIVE_ACCOUNT" "http://localhost:8081/bot$TELEGRAM_TOKEN/sendPhoto?chat_id=$c")
+            echo "$r" | jq -c '{ok, id:.result.message_id}'
+            echo "$r" | grep -q '"ok":true' || okall=0
+          done
+          if [ "$okall" = "1" ]; then touch /tmp/rec/sent_ok; echo "SENT_OK"; fi
+          f0=$(echo "$files" | head -1)
+          d0=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$f0" 2>/dev/null | cut -d. -f1)
+          echo "bytes=$(wc -c < "$f0") dur=${d0:-0}" > /tmp/rec/meta.txt
+          cat /tmp/rec/meta.txt
+      - name: save state
+        if: env.LIVE_ACCOUNT != ''
+        run: |
+          if [ ! -s /tmp/rec/rec.mp4 ]; then
+            echo "no recording produced, clearing current.json"
+            if [ -f state/current.json ]; then
+              rm -f state/current.json
+              git config user.name "watch-bot"
+              git config user.email "watch-bot@users.noreply.github.com"
+              git add -A state/current.json || true
+              git commit -m "clear current.json, no recording" || true
+              git push || (git pull --rebase --autostash -q && git push) || true
+            fi
+            exit 0
+          fi
+          python3 - <<'PYD'
+          import json, os, datetime
+          acct = os.environ.get('LIVE_ACCOUNT','')
+          now = datetime.datetime.utcnow().replace(microsecond=0).isoformat()+'Z'
+          meta = {}
+          try:
+              for tok in open('/tmp/rec/meta.txt').read().split():
+                  k, v = tok.split('=', 1)
+                  meta[k] = v
+          except Exception:
+              pass
+          sent = os.path.exists('/tmp/rec/sent_ok')
+          if sent:
+              try:
+                  d = json.load(open('state/delivered.json'))
+              except Exception:
+                  d = []
+              d.append({'account': acct, 'bytes': int(meta.get('bytes', 0) or 0),
+                        'duration': int(meta.get('dur', 0) or 0), 'at': now})
+              json.dump(d[-200:], open('state/delivered.json','w'), indent=1)
+              print('delivered ' + acct)
+          else:
+              try:
+                  f = json.load(open('state/failed.json'))
+              except Exception:
+                  f = []
+              f.append({'account': acct, 'reason': 'التسجيل ماقدرش يتبعت', 'at': now})
+              json.dump(f[-100:], open('state/failed.json','w'), indent=1)
+              print('failed ' + acct)
+          try:
+              os.remove('state/current.json')
+          except Exception:
+              pass
+          try:
+              import state
+              state.delete('cap-' + acct + '.json')
+              cur = state.get('current.json') or {}
+              if (cur.get('account') or '') == acct:
+                  state.delete('current.json')
+              print('cleared cap state for ' + acct)
+          except Exception as e:
+              print('cap state cleanup failed: %s' % e)
+          PYD
+          git add -A state || true
+          if [ ! -f /tmp/rec/sent_ok ]; then
+            git commit -m "failed: $LIVE_ACCOUNT" || true
+            git push || (git pull --rebase --autostash -q && git push) || true
+            echo "not sent, failure recorded"; exit 0
+          fi
+          # The scan records the room at dispatch time. A capture must never push
+          # watch.json: its copy is a snapshot from when it started, and pushing it
+          # would undo any /watch or /unwatch he made while it was recording.
+          rm -f state/watch.json
+          git config user.name "watch-bot"
+          git config user.email "watch-bot@users.noreply.github.com"
+          git add state/watch.json || true
+          git commit -m "state: $LIVE_ACCOUNT $LIVE_ROOM" || true
+          git push || (git pull --rebase --autostash -q && git push) || true
+      - name: notify failure
+        if: failure()
+        run: |
+          msg="التسجيل وقف في خطوة فيها مشكلة (run $GITHUB_RUN_NUMBER). هحاول تاني لوحده."
+          if [ -n "$LIVE_ACCOUNT" ]; then msg="التسجيل بتاع $LIVE_ACCOUNT وقف قبل ما يتبعت (run $GITHUB_RUN_NUMBER). هحاول تاني لوحده."; fi
+          for c in $CHATS; do
+            curl -s -o /dev/null --data-urlencode "chat_id=$c" --data-urlencode "text=$msg" "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendMessage" || true
+          done
+
+      - name: state push
+        if: always()
+        run: |
+          python3 state.py push || echo "state push failed"

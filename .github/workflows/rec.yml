@@ -1,0 +1,73 @@
+name: rec
+on:
+  workflow_dispatch:
+env:
+  TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN_REC }}
+  TG_API_ID: ${{ secrets.TG_API_ID }}
+  TG_API_HASH: ${{ secrets.TG_API_HASH }}
+  USER_NAME: skynews
+  SECS: "90"
+  CHATS: "5944470754 1030104024"
+jobs:
+  rec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: cache
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/bin/telegram-bot-api
+          key: botapi-bin-v1
+      - name: setup
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+          python3 -m pip install -q -U yt-dlp
+      - name: record
+        run: |
+          mkdir -p /tmp/rec
+          flv=$(yt-dlp -f flv-hd -g "https://www.tiktok.com/@${USER_NAME}/live" 2>/dev/null | head -1)
+          echo "url_len=${#flv}"
+          if [ -z "$flv" ]; then echo "NO LIVE URL"; exit 0; fi
+          ffmpeg -y -loglevel warning -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -i "$flv" -t "$SECS" -c copy /tmp/rec/rec.flv || true
+          ffmpeg -y -loglevel error -i /tmp/rec/rec.flv -c copy -movflags +faststart /tmp/rec/rec.mp4 || cp /tmp/rec/rec.flv /tmp/rec/rec.mp4
+          ls -l /tmp/rec
+      - name: sheet
+        run: |
+          f=/tmp/rec/rec.mp4
+          dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$f")
+          echo "duration=$dur"
+          i=0
+          for p in 5 16 27 38 49 61 72 83 94; do
+            t=$(awk -v d="$dur" -v p="$p" 'BEGIN{printf "%.1f", d*p/100}')
+            ffmpeg -y -loglevel error -ss "$t" -i "$f" -frames:v 1 -vf "scale=426:-2,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='${t} s':x=8:y=8:fontsize=22:fontcolor=white:box=1:boxcolor=black@0.6" "/tmp/rec/f${i}.jpg" || true
+            i=$((i+1))
+          done
+          ls -l /tmp/rec/f*.jpg | head -3
+          ffmpeg -y -loglevel error -i /tmp/rec/f0.jpg -i /tmp/rec/f1.jpg -i /tmp/rec/f2.jpg -i /tmp/rec/f3.jpg -i /tmp/rec/f4.jpg -i /tmp/rec/f5.jpg -i /tmp/rec/f6.jpg -i /tmp/rec/f7.jpg -i /tmp/rec/f8.jpg -filter_complex "xstack=inputs=9:layout=0_0|w0_0|w0+w1_0|0_h0|w0_h0|w0+w1_h0|0_h0+h3|w0_h0+h3|w0+w1_h0+h3" /tmp/rec/sheet.jpg || true
+          ls -l /tmp/rec/sheet.jpg || true
+      - name: send
+        run: |
+          f=/tmp/rec/rec.mp4
+          info=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -show_entries format=duration -of json "$f")
+          w=$(echo "$info" | jq -r '.streams[0].width'); h=$(echo "$info" | jq -r '.streams[0].height'); d=$(echo "$info" | jq -r '(.format.duration|tonumber|floor)')
+          echo "meta ${w}x${h} ${d}s bytes=$(wc -c < "$f")"
+          ffmpeg -y -loglevel error -ss 3 -i "$f" -frames:v 1 -vf scale=320:-2 /tmp/rec/thumb.jpg || true
+          /usr/local/bin/telegram-bot-api --api-id="$TG_API_ID" --api-hash="$TG_API_HASH" --local --http-port=8081 > /tmp/botapi.log 2>&1 &
+          sleep 8
+          for c in $CHATS; do
+            echo "chat $c video:"
+            curl -s -F video=@"$f" -F thumbnail=@/tmp/rec/thumb.jpg -F width=$w -F height=$h -F duration=$d -F supports_streaming=true "http://localhost:8081/bot$TELEGRAM_TOKEN/sendVideo?chat_id=$c" | jq -c '{ok, id:.result.message_id, w:.result.video.width, h:.result.video.height, d:.result.video.duration, size:.result.video.file_size, desc:.description}'
+            echo "chat $c sheet:"
+            curl -s -F photo=@/tmp/rec/sheet.jpg -F caption="frames every 10%" "http://localhost:8081/bot$TELEGRAM_TOKEN/sendPhoto?chat_id=$c" | jq -c '{ok, id:.result.message_id, desc:.description}'
+          done
+      - name: proof
+        run: |
+          identify=$(ffprobe -v error -show_entries stream=width,height -of csv=p=0 /tmp/rec/sheet.jpg)
+          echo "sheet_dims=$identify"
+          ffmpeg -y -loglevel error -i /tmp/rec/sheet.jpg -vf "crop=340:90:0:0" /tmp/rec/crop.jpg
+          ls -l /tmp/rec/crop.jpg
+          echo B64START
+          base64 -w0 /tmp/rec/crop.jpg
+          echo
+          echo B64END

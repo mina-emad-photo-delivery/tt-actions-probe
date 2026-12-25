@@ -1,0 +1,177 @@
+name: dl
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: link
+        required: true
+      chats:
+        description: chat ids comma separated
+        required: false
+        default: '5944470754 1030104024'
+env:
+  TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+  TG_API_ID: ${{ secrets.TG_API_ID }}
+  TG_API_HASH: ${{ secrets.TG_API_HASH }}
+  IN_URL: ${{ inputs.url }}
+  IN_CHATS: ${{ inputs.chats }}
+jobs:
+  dl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: cache
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/bin/telegram-bot-api
+          key: botapi-bin-v1
+      - name: setup
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg jq
+          python3 -m pip install -q -U yt-dlp curl_cffi
+      - name: check input
+        run: |
+          case "$IN_URL" in
+            http://*|https://*) ;;
+            *) echo "REJECT not a url"; exit 1 ;;
+          esac
+          if printf '%s' "$IN_URL" | grep -qE '[^A-Za-z0-9:/?&=._%~+#@!$,;()*+-]'; then echo "REJECT bad characters in url"; exit 1; fi
+          case "$IN_CHATS" in
+            ''|*[!0-9\ ]*) echo "REJECT bad chats"; exit 1 ;;
+          esac
+          echo "url_len=${#IN_URL} chats=$IN_CHATS"
+      - name: tiktok original
+        run: |
+          mkdir -p /tmp/dl
+          python3 - <<'PYY'
+          import json, os, re, sys
+          from curl_cffi import requests as cr
+          url = (os.environ.get('IN_URL') or '').strip()
+          def log(*a):
+              print(*a, flush=True)
+          if 'tiktok.com' not in url:
+              log('not a tiktok link, yt-dlp will take it')
+              sys.exit(0)
+          open('/tmp/dl/tiktok_tried', 'w').write('1')
+          try:
+              if re.search(r'https?://(vt|vm)\.tiktok\.com/', url):
+                  r = cr.get(url, impersonate='safari17_0', timeout=40, allow_redirects=True)
+                  url = str(r.url)
+                  log('short link resolved to', url)
+          except Exception as e:
+              log('short link resolve failed:', e)
+              sys.exit(0)
+          m = re.search(r'tiktok\.com/@[\w.\-]+/video/\d+', url)
+          if not m:
+              log('not a single video url:', url)
+              sys.exit(0)
+          page = 'https://www.' + m.group(0)
+          try:
+              r = cr.post('https://tikdownloader.io/api/ajaxSearch',
+                          data={'q': page, 'lang': 'en'},
+                          headers={'Origin': 'https://tikdownloader.io',
+                                   'Referer': 'https://tikdownloader.io/en',
+                                   'X-Requested-With': 'XMLHttpRequest'},
+                          impersonate='safari17_0', timeout=60)
+              payload = json.loads(r.text)
+              data = payload.get('data') or ''
+              log('tikdownloader search status', r.status_code, 'answer', payload.get('status'), 'len', len(data))
+          except Exception as e:
+              log('tikdownloader search failed:', e)
+              sys.exit(0)
+          link = None
+          for mm in re.finditer(r'<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', data, re.S):
+              if 'HD' in re.sub(r'<[^>]+>', '', mm.group(2)):
+                  link = mm.group(1).replace('&amp;', '&')
+                  break
+          if not link:
+              log('tikdownloader gave no HD link')
+              sys.exit(0)
+          try:
+              d = cr.get(link, impersonate='safari17_0', timeout=600, allow_redirects=True)
+          except Exception as e:
+              log('tikdownloader download failed:', e)
+              sys.exit(0)
+          if d.status_code != 200 or len(d.content) < 20480:
+              log('tikdownloader bad file', d.status_code, len(d.content))
+              sys.exit(0)
+          open('/tmp/dl/v.mp4', 'wb').write(d.content)
+          log('tikdownloader original bytes=%d' % len(d.content))
+          PYY
+      - name: fetch
+        run: |
+          mkdir -p /tmp/dl
+          if [ -s /tmp/dl/v.mp4 ]; then
+            echo "using the tikdownloader original"
+          else
+            if [ -f /tmp/dl/tiktok_tried ]; then echo "fellback" > /tmp/dl/fellback; fi
+            if ! yt-dlp -f 'bv*+ba/b' --merge-output-format mp4 --retries 10 --fragment-retries 10 --retry-sleep 3 --no-part -o '/tmp/dl/v.%(ext)s' "$IN_URL"; then
+              echo "fetch_failed" > /tmp/dl/reason
+              exit 1
+            fi
+          fi
+          ls -l /tmp/dl
+          f=$(ls /tmp/dl/v.* | head -1)
+          if ! ffprobe -v error -show_entries format=duration "$f" >/dev/null 2>&1; then
+            echo "file looks incomplete, trying to repair"
+            if ffmpeg -y -err_detect ignore_err -i "$f" -c copy /tmp/dl/fixed.mp4 >/dev/null 2>&1; then
+              mv /tmp/dl/fixed.mp4 "$f"
+            fi
+          fi
+          if ! ffprobe -v error -show_entries format=duration "$f" >/dev/null 2>&1; then
+            echo "broken_file" > /tmp/dl/reason
+            exit 1
+          fi
+          sz=$(wc -c < "$f")
+          echo "final_size=$sz"
+          if [ "$sz" -gt 2000000000 ]; then
+            echo "too_big" > /tmp/dl/reason
+            exit 1
+          fi
+      - name: send
+        run: |
+          f=$(ls /tmp/dl/v.* | head -1)
+          echo "file=$f bytes=$(wc -c < "$f")"
+          info=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -show_entries format=duration -of json "$f")
+          w=$(echo "$info" | jq -r '.streams[0].width'); h=$(echo "$info" | jq -r '.streams[0].height'); d=$(echo "$info" | jq -r '(.format.duration|tonumber|floor)')
+          echo "meta ${w}x${h} ${d}s"
+          ffmpeg -y -loglevel error -ss 1 -i "$f" -frames:v 1 -vf scale=320:-2 /tmp/thumb.jpg
+          ls -l /tmp/thumb.jpg
+          /usr/local/bin/telegram-bot-api --api-id="$TG_API_ID" --api-hash="$TG_API_HASH" --local --http-port=8081 > /tmp/botapi.log 2>&1 &
+          sleep 8
+          cap=""
+          if [ -f /tmp/dl/fellback ]; then cap="⚠️ الموقع رفض، فنزّلته من تيك توك مباشرة، ممكن الجودة تطلع أقل من الأصل."; fi
+          for c in $IN_CHATS; do
+            echo "chat $c:"
+            if [ -n "$cap" ]; then
+              curl -s -F video=@"$f" -F thumbnail=@/tmp/thumb.jpg -F width=$w -F height=$h -F duration=$d -F supports_streaming=true -F caption="$cap" "http://localhost:8081/bot$TELEGRAM_TOKEN/sendVideo?chat_id=$c" | jq -c '{ok, id:.result.message_id, w:.result.video.width, h:.result.video.height, d:.result.video.duration, size:.result.video.file_size, caption:.result.caption}'
+            else
+              curl -s -F video=@"$f" -F thumbnail=@/tmp/thumb.jpg -F width=$w -F height=$h -F duration=$d -F supports_streaming=true "http://localhost:8081/bot$TELEGRAM_TOKEN/sendVideo?chat_id=$c" | jq -c '{ok, id:.result.message_id, w:.result.video.width, h:.result.video.height, d:.result.video.duration, size:.result.video.file_size}'
+            fi
+          done
+          rm -f "$f"
+      - name: notify failure
+        if: failure()
+        run: |
+          reason=$(cat /tmp/dl/reason 2>/dev/null || echo "")
+          echo "reason=$reason"
+          case "$reason" in
+            too_big) msg="الفيديو أكبر من ٢ جيجا، فمش هقدر أبعته من هنا. جرّب رابط أصغر." ;;
+            broken_file) msg="الملف اللي نزل من الرابط ده طلع ناقص أو تالف، فمش هقدر أبعته. جرّب تحمّله تاني أو ابعت رابط تاني." ;;
+            fetch_failed)
+              case "$IN_URL" in
+                *youtube.com*|*youtu.be*) msg="يوتيوب مش بيسمح بالتحميل من السيرفر، فمش هينفع من هنا. نزّله من جهازك، أو ابعتلي رابط تاني." ;;
+                *) msg="مش قادر أنزّل الرابط ده دلوقتي. جرّب تاني، أو ابعت رابط تاني." ;;
+              esac ;;
+            *)
+              case "$IN_URL" in
+                *youtube.com*|*youtu.be*) msg="يوتيوب مش بيسمح بالتحميل من السيرفر، فمش هينفع من هنا. نزّله من جهازك، أو ابعتلي رابط تاني." ;;
+                *) msg="مش قادر أنزّل الرابط ده دلوقتي. جرّب تاني، أو ابعت رابط تاني." ;;
+              esac ;;
+          esac
+          echo "msg_len=${#msg}"
+          for c in $IN_CHATS; do
+            r=$(curl -s --data-urlencode "chat_id=$c" --data-urlencode "text=$msg" "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendMessage")
+            echo "$r" | jq -c '{ok, id:.result.message_id, chat:.result.chat.id}'
+          done

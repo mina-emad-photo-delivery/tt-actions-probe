@@ -1,0 +1,233 @@
+name: watch
+# Scan only. Finds the live accounts and dispatches one cap.yml run per live, up
+# to five at once. It never records, so a capture can never block a scan.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      maxsecs:
+        description: "record cap in seconds, digits only"
+        required: false
+        default: "5400"
+      dry:
+        description: "yes = scan only, never record"
+        required: false
+        default: "no"
+      force:
+        description: "record this account now, overrides the list"
+        required: false
+        default: ""
+      add:
+        description: "add this account to the watchlist"
+        required: false
+        default: ""
+      del:
+        description: "remove this account from the watchlist"
+        required: false
+        default: ""
+permissions:
+  contents: write
+  id-token: write
+  actions: write
+env:
+  TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN_REC }}
+  TG_API_ID: ${{ secrets.TG_API_ID }}
+  TG_API_HASH: ${{ secrets.TG_API_HASH }}
+  CHATS: "5944470754 1030104024"
+  WATCH: ""
+  WORKER_URL: "https://silent-bush-d4fb.hollogollo9090-635.workers.dev"
+  STATE_KEY: ${{ secrets.TELEGRAM_TOKEN_REC }}
+  MAXSECS: ${{ github.event.inputs.maxsecs }}
+  DRY: ${{ github.event.inputs.dry }}
+  FORCE: ${{ github.event.inputs.force }}
+  ADDNAME: ${{ github.event.inputs.add }}
+  DELNAME: ${{ github.event.inputs.del }}
+  MAXBYTES: "1900000000"
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+concurrency:
+  # A command dispatch (add/del) gets its own group so the 10-minute cron can
+  # never cancel it while it waits in the queue; commands always win.
+  group: watch-scan
+  cancel-in-progress: false
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: state pull
+        run: |
+          mkdir -p state
+          python3 state.py pull || echo "state pull failed, continuing"
+      - name: state out of the repo
+        run: |
+          if git ls-files state | grep -q .; then
+            if python3 -c "import state,sys; sys.exit(0 if state.get('watch.json') else 1)"; then
+              git config user.name "watch-bot"
+              git config user.email "watch-bot@users.noreply.github.com"
+              git rm -r --cached state -q || true
+              printf 'state/\n' > .gitignore
+              git add .gitignore
+              git commit -m "state: out of the repo, it lives in KV now" || true
+              git push || (git pull --rebase --autostash -q && git push) || true
+              python3 state.py pull || true
+              echo "untracked state/, files stay on disk"
+            else
+              echo "KV has no watchlist yet, leaving state/ tracked this run"
+            fi
+          fi
+      - name: setup
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core jq
+          python3 -m pip install -q -U yt-dlp
+      - name: scan
+        run: |
+          set +e
+          ACTIVE=$(curl -s -H "authorization: Bearer $GH_TOKEN" -H "accept: application/vnd.github+json" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/cap.yml/runs?status=in_progress&per_page=100" | jq -r '.total_count // 0' 2>/dev/null || echo 0)
+          case "$ACTIVE" in ''|*[!0-9]*) ACTIVE=0;; esac
+          echo "ACTIVE=$ACTIVE" >> "$GITHUB_ENV"
+          export ACTIVE
+          echo "captures in flight: $ACTIVE"
+          if [ "$ACTIVE" = "0" ]; then
+            python3 -c "import state; state.delete('stop.json')" 2>/dev/null || true
+          else
+            echo "captures are running, leaving any stop marker alone"
+          fi
+          if [ -f state/stop.json ]; then
+            echo "clearing stop marker left by an earlier run"
+            git config user.name "watch-bot"
+            git config user.email "watch-bot@users.noreply.github.com"
+            rm -f state/stop.json
+            git add -A state/stop.json || true
+            git commit -m "clear stale stop marker" || true
+            git push || (git pull --rebase --autostash -q && git push) || true
+          fi
+          if [ -f state/current.json ]; then
+            echo "clearing stale current.json left by an earlier run"
+            git config user.name "watch-bot"
+            git config user.email "watch-bot@users.noreply.github.com"
+            rm -f state/current.json
+            git add -A state/current.json || true
+            git commit -m "clear stale current.json" || true
+            git push || (git pull --rebase --autostash -q && git push) || true
+          fi
+          if [ -n "$ADDNAME" ] || [ -n "$DELNAME" ]; then
+            python3 - <<'PYA'
+          import json, os
+          p = 'state/watch.json'
+          try:
+              st = json.load(open(p))
+          except Exception:
+              st = {}
+          add = (os.environ.get('ADDNAME') or '').strip().lower()
+          dele = (os.environ.get('DELNAME') or '').strip().lower()
+          if add and add not in st and len(st) < 20:
+              st[add] = ''
+          if dele and dele in st:
+              st.pop(dele, None)
+          json.dump(st, open(p, 'w'), indent=1, sort_keys=True)
+          print('watchlist now %d accounts' % len(st))
+          PYA
+            git config user.name "watch-bot"
+            git config user.email "watch-bot@users.noreply.github.com"
+            git add state/watch.json || true
+            git commit -m "watchlist change" || true
+            git push || (git pull --rebase --autostash -q && git push) || true
+          fi
+          case "$MAXSECS" in ''|*[!0-9]*) MAXSECS=5400;; esac
+          echo "MAXSECS=$MAXSECS" >> "$GITHUB_ENV"
+          case "$FORCE" in ''|*[!A-Za-z0-9_.]*) FORCE='';; esac
+          if [ -n "$FORCE" ]; then WATCH="$FORCE"; fi
+          if [ -z "$FORCE" ] && [ -s state/watch.json ]; then
+            W=$(python3 -c "import json;print(' '.join(json.load(open('state/watch.json')).keys()))" 2>/dev/null)
+            if [ -n "$W" ]; then WATCH="$W"; fi
+            echo "watchlist from state: $(echo $WATCH | wc -w) accounts"
+          fi
+          echo "using MAXSECS=$MAXSECS dry=$DRY force=$FORCE"
+          mkdir -p /tmp/scan
+          : > /tmp/scan/live.txt
+          for u in $WATCH; do
+            j=$(timeout 90 yt-dlp -J --no-warnings --no-playlist --socket-timeout 15 "https://www.tiktok.com/@$u/live" 2>"/tmp/scan/$u.err")
+            islive=$(printf '%s' "$j" | jq -r '.is_live // false' 2>/dev/null)
+            room=$(printf '%s' "$j" | jq -r '.id // ""' 2>/dev/null)
+            echo "$u live=$islive room=${room:-none} err=$(head -c 100 "/tmp/scan/$u.err" | tr '\n' ' ')"
+            if [ "$islive" = "true" ] && [ -n "$room" ] && [ "$room" != "null" ]; then echo "$u $room" >> /tmp/scan/live.txt; fi
+          done
+          python3 - <<'PY'
+          import json, os
+          watch = os.environ['WATCH'].split()
+          try:
+              state = json.load(open('state/watch.json'))
+          except Exception:
+              state = {}
+          live = {}
+          for line in open('/tmp/scan/live.txt'):
+              parts = line.split()
+              if len(parts) == 2:
+                  live[parts[0]] = parts[1]
+          force = os.environ.get('FORCE') or ''
+          active = int(os.environ.get('ACTIVE') or 0)
+          slots = 5 - active
+          if slots < 0:
+              slots = 0
+          picks = []
+          for u in watch:
+              r = live.get(u)
+              if not r:
+                  continue
+              if u != force and state.get(u) == r:
+                  continue
+              picks.append((u, r))
+              if len(picks) >= slots:
+                  break
+          with open('/tmp/scan/picks.txt', 'w') as f:
+              for u, r in picks:
+                  f.write('%s %s\n' % (u, r))
+          already = sum(1 for u in watch if live.get(u) and state.get(u) == live.get(u))
+          print('live_now=%d already_recorded=%d active=%d slots=%d picks=%d' % (len(live), already, active, slots, len(picks)))
+          for u, r in picks:
+              print('pick %s %s' % (u, r))
+          PY
+          if [ "$DRY" = "yes" ]; then
+            echo "dry run: not dispatching"
+            exit 0
+          fi
+          while read -r u r; do
+            [ -z "$u" ] && continue
+            echo "dispatch cap for $u room $r"
+            if gh workflow run cap.yml --repo "$GITHUB_REPOSITORY" --ref main -f account="$u" -f room="$r"; then
+              echo "dispatched $u"
+            else
+              echo "dispatch failed for $u"
+            fi
+          done < /tmp/scan/picks.txt
+          python3 - <<'PY'
+          import json, os
+          p = 'state/watch.json'
+          try:
+              s = json.load(open(p))
+          except Exception:
+              s = {}
+          force = os.environ.get('FORCE') or ''
+          if force:
+              print('forced run for %s, leaving the watchlist alone' % force)
+          else:
+              for line in open('/tmp/scan/picks.txt'):
+                  parts = line.split()
+                  if len(parts) == 2:
+                      s[parts[0]] = parts[1]
+              json.dump(s, open(p, 'w'), indent=1, sort_keys=True)
+              print('watch.json now %d accounts' % len(s))
+          PY
+
+      - name: arch tick
+        if: always()
+        continue-on-error: true
+        run: |
+          gh workflow run arch.yml --repo "$GITHUB_REPOSITORY" --ref main -f dry=no || echo "arch dispatch failed, next scan tries again"
+      - name: state push
+        if: always()
+        run: |
+          python3 state.py push || echo "state push failed"

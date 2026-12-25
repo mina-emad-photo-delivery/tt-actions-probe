@@ -1,0 +1,35 @@
+name: probe
+on:
+  workflow_dispatch:
+    inputs:
+      user:
+        description: tiktok username
+        required: true
+      secs:
+        description: seconds
+        required: false
+        default: '20'
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: setup
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          python3 -m pip install -q -U yt-dlp
+      - name: list
+        run: |
+          yt-dlp -F "https://www.tiktok.com/@${{ inputs.user }}/live" 2>&1 | tail -12
+      - name: record
+        run: |
+          flv=$(yt-dlp -f flv-hd -g "https://www.tiktok.com/@${{ inputs.user }}/live" 2>/dev/null | head -1)
+          echo "flvhd_len=${#flv}"
+          if [ -z "$flv" ]; then flv=$(yt-dlp -f 'best[ext=flv]' -g "https://www.tiktok.com/@${{ inputs.user }}/live" 2>/dev/null | head -1); echo "fallback_len=${#flv}"; fi
+          echo "tail=${flv: -40}"
+          ffmpeg -y -loglevel warning -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -i "$flv" -t ${{ inputs.secs }} -c copy /tmp/out.flv || true
+          ls -l /tmp/out.flv || true
+          echo "VIDEO STREAM:"; ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,avg_frame_rate -of default=nw=1 /tmp/out.flv || true
+          echo "AUDIO STREAM:"; ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of default=nw=1 /tmp/out.flv || true
+          echo "FORMAT:"; ffprobe -v error -show_entries format=duration,size,bit_rate -of default=nw=1 /tmp/out.flv || true

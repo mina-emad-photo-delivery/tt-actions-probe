@@ -1,0 +1,55 @@
+name: stop
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "watch run id to stop"
+        required: true
+permissions:
+  contents: write
+  actions: write
+  id-token: write
+concurrency:
+  group: stop
+  cancel-in-progress: false
+jobs:
+  stop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: mark stop
+        env:
+          RUNID: ${{ github.event.inputs.run_id }}
+          WORKER_URL: "https://silent-bush-d4fb.hollogollo9090-635.workers.dev"
+          STATE_KEY: ${{ secrets.TELEGRAM_TOKEN_REC }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os
+          import state
+          rec = {'run_id': os.environ.get('RUNID', ''), 'at': datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')}
+          ok = state.put('stop.json', rec)
+          print('stop marker for run %s store=%s' % (rec['run_id'], ok))
+          try:
+              os.makedirs('state', exist_ok=True)
+              json.dump(rec, open('state/stop.json', 'w'), indent=1)
+          except Exception as e:
+              print('local marker failed: %s' % e)
+          PY
+          git config user.name "watch-bot"
+          git config user.email "watch-bot@users.noreply.github.com"
+          git add -f state/stop.json
+          git commit -m "stop: $RUNID" || true
+          git push || (git pull --rebase --autostash -q && git push) || true
+      - name: hard cancel if it did not stop
+        env:
+          RUNID: ${{ github.event.inputs.run_id }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sleep 90
+          st=$(curl -s -H "authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$RUNID" | python3 -c "import sys,json;print(json.load(sys.stdin).get('status',''))")
+          echo "run status=$st"
+          if [ "$st" = "in_progress" ]; then
+            code=$(curl -s -X POST -H "authorization: Bearer $GH_TOKEN" -o /dev/null -w '%{http_code}' "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$RUNID/cancel")
+            echo "cancel http=$code"
+          fi

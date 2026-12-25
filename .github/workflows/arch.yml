@@ -1,0 +1,57 @@
+name: arch
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry:
+        description: "yes = detect and report only, never send"
+        required: false
+        default: "yes"
+      seed:
+        description: "yes = re-seed and arm; arm = arm only, keep the seen list as it is"
+        required: false
+        default: "no"
+      only:
+        description: "one account to check (optional)"
+        required: false
+        default: ""
+env:
+  TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN_ARCH }}
+  ARCH_RUN_KEY: ${{ secrets.ARCH_RUN_KEY }}
+  STATE_KEY: ${{ secrets.TELEGRAM_TOKEN_REC }}
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  TG_API_ID: ${{ secrets.TG_API_ID }}
+  TG_API_HASH: ${{ secrets.TG_API_HASH }}
+  ARCH_DRY: ${{ github.event.inputs.dry || 'no' }}
+  ARCH_SEED: ${{ github.event.inputs.seed || 'no' }}
+  ARCH_ONLY: ${{ github.event.inputs.only || '' }}
+permissions:
+  contents: read
+concurrency:
+  group: arch
+  cancel-in-progress: false
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: cache
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/bin/telegram-bot-api
+          key: botapi-bin-v1
+      - name: setup
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg jq
+          python3 -m pip install -q -U yt-dlp curl_cffi
+      - name: bot api
+        run: |
+          if [ -z "$TELEGRAM_TOKEN" ]; then echo "no archiver bot token yet, nothing to do"; exit 0; fi
+          if [ ! -x /usr/local/bin/telegram-bot-api ]; then echo "bot api binary missing from cache"; exit 1; fi
+          /usr/local/bin/telegram-bot-api --api-id="$TG_API_ID" --api-hash="$TG_API_HASH" --local --http-port=8081 > /tmp/botapi.log 2>&1 &
+          sleep 8
+      - name: archive
+        run: python3 arch.py
