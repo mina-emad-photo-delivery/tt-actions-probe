@@ -1,0 +1,31 @@
+name: cleanup
+on:
+  push:
+    paths:
+      - .github/workflows/cleanup.yml
+permissions:
+  actions: write
+jobs:
+  clean:
+    if: contains(github.event.head_commit.message, 'add cleanup workflow')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Delete every workflow run except this one
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUNID: ${{ github.run_id }}
+        run: |
+          set -u
+          for round in 1 2 3 4 5 6 7 8 9 10; do
+            ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=100" --paginate \
+              --jq '.workflow_runs[] | select(.id != (env.RUNID|tonumber) and .status != "in_progress") | .id' | head -100 || true)
+            if [ -z "$ids" ]; then echo "round $round: nothing left"; break; fi
+            n=0
+            for id in $ids; do
+              if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id" >/dev/null 2>&1; then n=$((n+1)); fi
+            done
+            echo "round $round: deleted $n"
+            sleep 2
+          done
+          echo "remaining_total: $(gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=1" --jq '.total_count')"
