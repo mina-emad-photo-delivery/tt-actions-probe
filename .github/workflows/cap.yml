@@ -63,6 +63,11 @@ jobs:
           acct = os.environ.get('LIVE_ACCOUNT', '')
           room = os.environ.get('LIVE_ROOM', '')
           mine = os.environ.get('GITHUB_RUN_ID', '')
+          # Guard: the state record a sibling capture writes at record start
+          # (cap-<account>.json holds account, room, started_at, run_id). A room
+          # already being recorded by another run inside 100 minutes is skipped.
+          # It reads through the Worker, so a KV outage makes it blind; the
+          # Worker's own scan is the layer that covers that case.
           cur = state.get('cap-' + acct + '.json') or {}
           other = str(cur.get('run_id') or '')
           same_room = str(cur.get('room') or '') == room
@@ -73,46 +78,8 @@ jobs:
           except Exception:
               pass
           if other and other != mine and same_room and fresh:
-              print('another capture already owns %s room %s (run %s), leaving it alone' % (hashlib.md5(acct.encode()).hexdigest()[:8], room, other))
+              print('state guard: run %s already owns %s room %s (started %s), skipping' % (other, hashlib.md5(acct.encode()).hexdigest()[:8], room, cur.get('started_at')))
               open('/tmp/rec/skip', 'w').write('1')
-          # Guard 2: the Actions history. This one does not depend on any KV write,
-          # so a room already handled by another cap run is skipped even when the
-          # state store is failing. 100 minutes covers a full capture plus the gap
-          # before the next scan.
-          try:
-              import json as _json, urllib.request as _u
-              tok = os.environ.get('GH_TOKEN', '')
-              repo = os.environ.get('GITHUB_REPOSITORY', '')
-              if tok and repo:
-                  q = 'https://api.github.com/repos/%s/actions/workflows/cap.yml/runs?per_page=30' % repo
-                  rq = _u.Request(q, headers={'authorization': 'Bearer ' + tok,
-                                              'accept': 'application/vnd.github+json',
-                                              'user-agent': 'cap-guard'})
-                  hist = _json.load(_u.urlopen(rq, timeout=25))
-                  now = datetime.datetime.utcnow()
-                  for run in hist.get('workflow_runs', []):
-                      if str(run.get('id')) == mine:
-                          continue
-                      ins = run.get('inputs') or {}
-                      if isinstance(ins, str):
-                          try:
-                              ins = _json.loads(ins)
-                          except Exception:
-                              ins = {}
-                      if str(ins.get('account') or '') != acct or str(ins.get('room') or '') != room:
-                          continue
-                      when = run.get('run_started_at') or run.get('created_at') or ''
-                      try:
-                          t2 = datetime.datetime.strptime(when, '%Y-%m-%dT%H:%M:%SZ')
-                      except Exception:
-                          continue
-                      if (now - t2).total_seconds() < 6000:
-                          print('actions guard: run %s already handled %s room %s at %s, skipping' % (
-                              run.get('id'), hashlib.md5(acct.encode()).hexdigest()[:8], room, when))
-                          open('/tmp/rec/skip', 'w').write('1')
-                          break
-          except Exception as e:
-              print('actions guard unavailable: %s' % e)
           PYG
           if [ -f /tmp/rec/skip ]; then exit 0; fi
           python3 - <<'PYC'
