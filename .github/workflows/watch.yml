@@ -146,13 +146,24 @@ jobs:
             echo "watchlist from state: $(echo $WATCH | wc -w) accounts"
           fi
           echo "using MAXSECS=$MAXSECS dry=$DRY force=$([ -n "$FORCE" ] && echo set || echo none)"
+          errcode() {
+            t=$(head -c 400 "$1" 2>/dev/null | tr '\n' ' ')
+            case "$t" in
+              "") echo none ;;
+              *"not currently live"*) echo not-live ;;
+              *"timed out"*|*"Timeout"*) echo timeout ;;
+              *"Unable to download webpage"*|*"HTTP Error"*) echo page-failed ;;
+              *"Unsupported URL"*) echo unsupported-url ;;
+              *) echo "other-$(printf '%s' "$t" | md5sum | cut -c1-6)" ;;
+            esac
+          }
           mkdir -p /tmp/scan
           : > /tmp/scan/live.txt
           for u in $WATCH; do
             j=$(timeout 90 yt-dlp -J --no-warnings --no-playlist --socket-timeout 15 "https://www.tiktok.com/@$u/live" 2>"/tmp/scan/$u.err")
             islive=$(printf '%s' "$j" | jq -r '.is_live // false' 2>/dev/null)
             room=$(printf '%s' "$j" | jq -r '.id // ""' 2>/dev/null)
-            echo "$(printf '%s' "$u" | md5sum | cut -c1-8) live=$islive room=${room:-none} err=$(head -c 100 "/tmp/scan/$u.err" | tr '\n' ' ')"
+            echo "$(printf '%s' "$u" | md5sum | cut -c1-8) live=$islive room=${room:-none} err=$(errcode "/tmp/scan/$u.err")"
             if [ "$islive" = "true" ] && [ -n "$room" ] && [ "$room" != "null" ]; then echo "$u $room" >> /tmp/scan/live.txt; fi
           done
           python3 - <<'PY'
