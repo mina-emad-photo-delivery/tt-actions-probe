@@ -17,6 +17,7 @@ on:
         required: false
         default: ""
 env:
+  ARCH_CHATS: "5944470754"
   TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN_ARCH }}
   ARCH_RUN_KEY: ${{ secrets.ARCH_RUN_KEY }}
   STATE_KEY: ${{ secrets.TELEGRAM_TOKEN_REC }}
@@ -55,7 +56,7 @@ jobs:
           sleep 8
       - name: archive
         run: |
-          python3 arch3.py 2>&1 | tee /tmp/arch.log
+          python3 arch4.py 2>&1 | tee /tmp/arch.log
           echo "### arch tail" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           tail -30 /tmp/arch.log >> "$GITHUB_STEP_SUMMARY"
