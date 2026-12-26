@@ -25,6 +25,17 @@ TG = "http://127.0.0.1:8081/bot" + TOKEN
 TMP = "/tmp/reels"
 
 
+def summary(text):
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+    except OSError:
+        pass
+
+
 def api(method, path, body=None, timeout=90):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(BASE + path, data=data, method=method)
@@ -94,8 +105,10 @@ def send_video(path, caption, cover):
 
 
 def main():
+    summary("- key present: %s, token present: %s" % (bool(KEY), bool(TOKEN)))
     if not KEY or not TOKEN:
         print("missing IG_RUN_KEY or TELEGRAM_TOKEN, nothing to do")
+        summary("- stopping: missing IG_RUN_KEY or TELEGRAM_TOKEN")
         return 0
     try:
         items = queue()
@@ -105,6 +118,7 @@ def main():
             return 0
         raise
     print("queue: %d" % len(items))
+    summary("- queue: %d" % len(items))
     if DRY:
         for it in items:
             print("dry", it.get("sc"), it.get("acct"), it.get("tries"))
@@ -118,17 +132,21 @@ def main():
         path, err = download(sc, dest)
         if not path:
             print(sc, "download failed:", err)
+            summary("- %s download failed: %s" % (sc, err))
             ack(sc, "fail", "download: " + err)
             continue
         info = probe(path)
         print(sc, "downloaded", json.dumps(info))
+        summary("- %s downloaded: %s bytes, %sx%s, %ss" % (sc, info.get("bytes"), info.get("w"), info.get("h"), info.get("dur")))
         try:
             ids = send_video(path, it.get("cap") or "", it.get("cover") or "")
         except Exception as e:
             print(sc, "send failed:", e)
+            summary("- %s send failed: %s" % (sc, e))
             ack(sc, "fail", "send: " + str(e))
             continue
         print(sc, "sent", json.dumps(ids))
+        summary("- %s sent: %s" % (sc, json.dumps(ids)))
         for i in range(4):
             try:
                 ack(sc, "ok")
