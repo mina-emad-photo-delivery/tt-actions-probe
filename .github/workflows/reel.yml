@@ -43,5 +43,12 @@ jobs:
           if [ ! -x /usr/local/bin/telegram-bot-api ]; then echo "bot api binary missing from cache"; exit 1; fi
           /usr/local/bin/telegram-bot-api --api-id="$TG_API_ID" --api-hash="$TG_API_HASH" --local --http-port=8081 > /tmp/botapi.log 2>&1 &
           sleep 8
+      - name: probe queue
+        run: |
+          if [ -z "$IG_RUN_KEY" ]; then echo "IG_RUN_KEY is empty in this run"; exit 1; fi
+          code=$(curl -s -o /tmp/q.json -w "%{http_code}" -H "x-key: $IG_RUN_KEY" "$IG_BASE/reelq")
+          echo "queue http $code"
+          head -c 500 /tmp/q.json || true
+          if [ "$code" != "200" ]; then exit 1; fi
       - name: reels
         run: python3 ig_reel.py
