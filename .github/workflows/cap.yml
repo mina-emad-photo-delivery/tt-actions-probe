@@ -106,6 +106,10 @@ jobs:
                       d.get('run_id'), h, room, d.get('part'), d.get('started_at')))
                   open('/tmp/rec/skip', 'w').write('1')
                   sys.exit(0)
+          try:
+              os.makedirs(os.path.dirname(p) or '.', exist_ok=True)
+          except Exception:
+              pass
           json.dump({'account_hash': h, 'room': room, 'part': part, 'run_id': mine,
                      'started_at': datetime.datetime.utcnow().replace(microsecond=0).isoformat() + 'Z'},
                     open(p, 'w'), indent=1)
@@ -123,6 +127,7 @@ jobs:
             git rebase --abort >/dev/null 2>&1 || true
             git fetch -q origin main || true
             git reset -q --hard origin/main || true
+            mkdir -p locks
             rm -f /tmp/rec/skip
             lock_decide
             if [ -f /tmp/rec/skip ]; then exit 0; fi
