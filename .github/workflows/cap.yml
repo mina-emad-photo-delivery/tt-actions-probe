@@ -72,6 +72,65 @@ jobs:
         timeout-minutes: 300
         run: |
           mkdir -p /tmp/rec
+          # Repo lock: the only duplicate guard that keeps working when the KV state
+          # store is failing. Written and committed before any recording starts, read
+          # from the checkout by every run. A continuation (cont=yes) takes it over.
+          LOCKH=$(python3 -c "import hashlib,os;print(hashlib.md5(os.environ.get('LIVE_ACCOUNT','').encode()).hexdigest()[:8])")
+          LOCK=locks/cap-$LOCKH.json
+          mkdir -p locks
+          git config user.name "watch-bot"
+          git config user.email "watch-bot@users.noreply.github.com"
+          lock_decide() {
+            python3 - "$LOCK" <<'PYL'
+          import datetime, hashlib, json, os, sys
+          p = sys.argv[1]
+          acct = os.environ.get('LIVE_ACCOUNT', '')
+          room = os.environ.get('LIVE_ROOM', '')
+          mine = os.environ.get('GITHUB_RUN_ID', '')
+          cont = (os.environ.get('LIVE_CONT') or '').strip().lower()
+          part = int(os.environ.get('LIVE_PART') or '1')
+          h = hashlib.md5(acct.encode()).hexdigest()[:8]
+          try:
+              d = json.load(open(p))
+          except Exception:
+              d = None
+          if d and cont != 'yes':
+              fresh = False
+              try:
+                  t = datetime.datetime.strptime(d.get('started_at') or '', '%Y-%m-%dT%H:%M:%SZ')
+                  fresh = (datetime.datetime.utcnow() - t).total_seconds() < 6000
+              except Exception:
+                  pass
+              if str(d.get('room') or '') == room and str(d.get('run_id') or '') not in ('', str(mine)) and fresh:
+                  print('repo lock: run %s already holds %s room %s part %s (started %s), skipping' % (
+                      d.get('run_id'), h, room, d.get('part'), d.get('started_at')))
+                  open('/tmp/rec/skip', 'w').write('1')
+                  sys.exit(0)
+          json.dump({'account_hash': h, 'room': room, 'part': part, 'run_id': mine,
+                     'started_at': datetime.datetime.utcnow().replace(microsecond=0).isoformat() + 'Z'},
+                    open(p, 'w'), indent=1)
+          print('repo lock written: %s room %s part %s run %s' % (h, room, part, mine))
+          PYL
+          }
+          git fetch -q origin main || true
+          git rebase -q origin/main >/dev/null 2>&1 || true
+          lock_decide
+          if [ -f /tmp/rec/skip ]; then exit 0; fi
+          git add "$LOCK" || true
+          git commit -q -m "lock: $LIVE_ROOM part $LIVE_PART" || true
+          if ! git push -q origin HEAD:main >/dev/null 2>&1; then
+            echo "repo lock push rejected, re-reading"
+            git rebase --abort >/dev/null 2>&1 || true
+            git fetch -q origin main || true
+            git reset -q --hard origin/main || true
+            rm -f /tmp/rec/skip
+            lock_decide
+            if [ -f /tmp/rec/skip ]; then exit 0; fi
+            git add "$LOCK" || true
+            git commit -q -m "lock: $LIVE_ROOM part $LIVE_PART" || true
+            git push -q origin HEAD:main >/dev/null 2>&1 || echo "repo lock push failed twice, continuing without it"
+          fi
+          echo "repo lock committed"
           python3 - <<'PYG'
           import hashlib, datetime, os
           import state
@@ -485,6 +544,16 @@ jobs:
           except Exception as e:
               print('cap state cleanup failed: %s' % e)
           PYD
+          if [ -f "locks/cap-$(python3 -c "import hashlib,os;print(hashlib.md5(os.environ.get('LIVE_ACCOUNT','').encode()).hexdigest()[:8])").json" ]; then
+            LOCK=locks/cap-$(python3 -c "import hashlib,os;print(hashlib.md5(os.environ.get('LIVE_ACCOUNT','').encode()).hexdigest()[:8])").json
+            if grep -q "$GITHUB_RUN_ID" "$LOCK"; then
+              rm -f "$LOCK"
+              git add -A "$LOCK" || true
+              git commit -q -m "unlock: $LIVE_ROOM" || true
+              git push -q origin HEAD:main || (git pull --rebase --autostash -q && git push) || true
+              echo "repo lock released"
+            fi
+          fi
           git add -A state || true
           if [ ! -f /tmp/rec/sent_ok ]; then
             git commit -m "failed: $LIVE_ROOM" || true
