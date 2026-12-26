@@ -497,6 +497,16 @@ jobs:
       - name: save state
         if: env.LIVE_ACCOUNT != ''
         run: |
+          if [ -f "locks/cap-$(python3 -c "import hashlib,os;print(hashlib.md5(os.environ.get('LIVE_ACCOUNT','').encode()).hexdigest()[:8])").json" ]; then
+            LOCK=locks/cap-$(python3 -c "import hashlib,os;print(hashlib.md5(os.environ.get('LIVE_ACCOUNT','').encode()).hexdigest()[:8])").json
+            if grep -q "$GITHUB_RUN_ID" "$LOCK"; then
+              rm -f "$LOCK"
+              git add -A "$LOCK" || true
+              git commit -q -m "unlock: $LIVE_ROOM" || true
+              git push -q origin HEAD:main || (git pull --rebase --autostash -q && git push) || true
+              echo "repo lock released"
+            fi
+          fi
           if [ ! -s /tmp/rec/rec.mp4 ]; then
             echo "no recording produced, clearing current.json"
             if [ -f state/current.json ]; then
@@ -557,16 +567,6 @@ jobs:
           except Exception as e:
               print('cap state cleanup failed: %s' % e)
           PYD
-          if [ -f "locks/cap-$(python3 -c "import hashlib,os;print(hashlib.md5(os.environ.get('LIVE_ACCOUNT','').encode()).hexdigest()[:8])").json" ]; then
-            LOCK=locks/cap-$(python3 -c "import hashlib,os;print(hashlib.md5(os.environ.get('LIVE_ACCOUNT','').encode()).hexdigest()[:8])").json
-            if grep -q "$GITHUB_RUN_ID" "$LOCK"; then
-              rm -f "$LOCK"
-              git add -A "$LOCK" || true
-              git commit -q -m "unlock: $LIVE_ROOM" || true
-              git push -q origin HEAD:main || (git pull --rebase --autostash -q && git push) || true
-              echo "repo lock released"
-            fi
-          fi
           git add -A state || true
           if [ ! -f /tmp/rec/sent_ok ]; then
             git commit -m "failed: $LIVE_ROOM" || true
