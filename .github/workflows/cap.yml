@@ -13,9 +13,22 @@ on:
         description: "live room id"
         required: true
         default: ""
+      part:
+        description: "part number; a continuation sets this"
+        required: false
+        default: "1"
+      cont:
+        description: "yes = continuation dispatched by the runner"
+        required: false
+        default: ""
+      maxbytes:
+        description: "byte ceiling for this part (empty = default)"
+        required: false
+        default: ""
 permissions:
   contents: write
   id-token: write
+  actions: write
 env:
   TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN_REC }}
   TG_API_ID: ${{ secrets.TG_API_ID }}
@@ -23,14 +36,16 @@ env:
   CHATS: "5944470754 1030104024"
   WORKER_URL: "https://silent-bush-d4fb.hollogollo9090-635.workers.dev"
   STATE_KEY: ${{ secrets.TELEGRAM_TOKEN_REC }}
-  MAXSECS: "5400"
-  MAXBYTES: "1900000000"
+  MAXBYTES: ${{ github.event.inputs.maxbytes || '1500000000' }}
+  BUDGETSECS: "14400"
   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   LIVE_ACCOUNT: ${{ github.event.inputs.account }}
   LIVE_ROOM: ${{ github.event.inputs.room }}
   DRY: "no"
+  LIVE_PART: ${{ github.event.inputs.part }}
+  LIVE_CONT: ${{ github.event.inputs.cont }}
 concurrency:
-  group: cap-${{ github.event.inputs.account }}
+  group: cap-${{ github.event.inputs.account }}-p${{ github.event.inputs.part }}
   cancel-in-progress: false
 jobs:
   cap:
@@ -54,7 +69,7 @@ jobs:
           python3 -m pip install -q -U yt-dlp
       - name: record
         if: env.LIVE_ACCOUNT != '' && env.DRY != 'yes'
-        timeout-minutes: 100
+        timeout-minutes: 300
         run: |
           mkdir -p /tmp/rec
           python3 - <<'PYG'
@@ -63,6 +78,7 @@ jobs:
           acct = os.environ.get('LIVE_ACCOUNT', '')
           room = os.environ.get('LIVE_ROOM', '')
           mine = os.environ.get('GITHUB_RUN_ID', '')
+          cont = (os.environ.get('LIVE_CONT') or '').strip().lower()
           # Guard: the state record a sibling capture writes at record start
           # (cap-<account>.json holds account, room, started_at, run_id). A room
           # already being recorded by another run inside 100 minutes is skipped.
@@ -77,7 +93,7 @@ jobs:
               fresh = (datetime.datetime.utcnow() - t).total_seconds() < 6000
           except Exception:
               pass
-          if other and other != mine and same_room and fresh:
+          if other and other != mine and same_room and fresh and cont != 'yes':
               print('state guard: run %s already owns %s room %s (started %s), skipping' % (other, hashlib.md5(acct.encode()).hexdigest()[:8], room, cur.get('started_at')))
               open('/tmp/rec/skip', 'w').write('1')
           PYG
@@ -85,6 +101,7 @@ jobs:
           python3 - <<'PYC'
           import hashlib, json, os, datetime
           rec = {'account': os.environ.get('LIVE_ACCOUNT',''), 'room': os.environ.get('LIVE_ROOM',''),
+                 'part': int(os.environ.get('LIVE_PART') or '1'),
                  'started_at': datetime.datetime.utcnow().replace(microsecond=0).isoformat()+'Z',
                  'run_id': os.environ.get('GITHUB_RUN_ID','')}
           json.dump(rec, open('state/current.json','w'), indent=1)
@@ -135,7 +152,9 @@ jobs:
           cat > /tmp/capture.sh <<'SHF'
           try_capture() {
             rm -f /tmp/rec/rec.flv
-            ffmpeg -y -loglevel warning -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -i "$1" -t "$MAXSECS" -c copy /tmp/rec/rec.flv > /tmp/rec/ff.log 2>&1 &
+            echo ended > /tmp/rec/reason
+            t0=$SECONDS
+            ffmpeg -y -loglevel warning -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -i "$1" -c copy /tmp/rec/rec.flv > /tmp/rec/ff.log 2>&1 &
             pid=$!
             i=0
             while [ $i -lt 18 ]; do
@@ -164,7 +183,24 @@ jobs:
                 stall=0
                 lastsz=$cursz
               fi
+              if [ "$cursz" -ge "$MAXBYTES" ]; then
+                echo "ceiling: $cursz bytes >= $MAXBYTES, ending this part"
+                echo ceiling > /tmp/rec/reason
+                kill -INT $pid 2>/dev/null || true
+                sleep 5
+                kill -9 $pid 2>/dev/null || true
+                break
+              fi
+              if [ $((SECONDS - t0)) -ge "$BUDGETSECS" ]; then
+                echo "budget: $((SECONDS - t0))s recorded, ending this part for handoff"
+                echo budget > /tmp/rec/reason
+                kill -INT $pid 2>/dev/null || true
+                sleep 5
+                kill -9 $pid 2>/dev/null || true
+                break
+              fi
               if [ "$stall" -ge 45 ]; then
+                echo stall > /tmp/rec/reason
                 echo "stream stalled for $((stall*10))s, ending capture at $cursz bytes"
                 kill -INT $pid 2>/dev/null || true
                 sleep 5
@@ -179,6 +215,7 @@ jobs:
                 echo "size update bytes=$(wc -c < /tmp/rec/rec.flv 2>/dev/null || echo 0)"
               fi
               if [ "$(python3 /tmp/stopcheck.py 2>/dev/null)" = "stop" ]; then
+                echo stop > /tmp/rec/reason
                 echo "stop requested, ending capture"
                 kill -INT $pid 2>/dev/null || true
                 sleep 5
@@ -219,6 +256,10 @@ jobs:
           import state
           key = 'cap-' + (os.environ.get('LIVE_ACCOUNT') or '') + '.json'
           d = state.get(key) or {}
+          mine = os.environ.get('GITHUB_RUN_ID', '')
+          if str(d.get('run_id') or '') not in ('', str(mine)):
+              print('record owned by run %s, not writing size' % d.get('run_id'))
+              raise SystemExit(0)
           d['bytes'] = int(sys.argv[1] or 0)
           state.put(key, d)
           cur = state.get('current.json') or {}
@@ -253,6 +294,38 @@ jobs:
             flv=""
           fi
           ls -l /tmp/rec || true
+      - name: handoff
+        if: env.LIVE_ACCOUNT != '' && env.DRY != 'yes'
+        run: |
+          reason=$(cat /tmp/rec/reason 2>/dev/null || echo ended)
+          echo "reason=$reason part=$LIVE_PART"
+          if [ "$reason" != "ceiling" ] && [ "$reason" != "budget" ]; then
+            echo "no continuation: the part ended because the live stopped"
+            exit 0
+          fi
+          if [ ! -s /tmp/rec/rec.flv ]; then echo "no data captured, not continuing"; exit 0; fi
+          python3 - <<'PYE'
+          import json, os, urllib.request
+          tok = os.environ.get('GH_TOKEN', '')
+          repo = os.environ.get('GITHUB_REPOSITORY', '')
+          nxt = str(int(os.environ.get('LIVE_PART') or '1') + 1)
+          body = json.dumps({'ref': 'main', 'inputs': {
+              'account': os.environ.get('LIVE_ACCOUNT', ''),
+              'room': os.environ.get('LIVE_ROOM', ''),
+              'part': nxt, 'cont': 'yes'}}).encode()
+          req = urllib.request.Request(
+              'https://api.github.com/repos/%s/actions/workflows/cap.yml/dispatches' % repo,
+              data=body, method='POST',
+              headers={'authorization': 'Bearer ' + tok,
+                       'accept': 'application/vnd.github+json',
+                       'content-type': 'application/json',
+                       'user-agent': 'cap-handoff'})
+          try:
+              r = urllib.request.urlopen(req, timeout=25)
+              print('continuation dispatched: part %s status %s' % (nxt, r.status))
+          except Exception as e:
+              print('continuation dispatch failed: %s' % e)
+          PYE
       - name: fit
         if: env.LIVE_ACCOUNT != ''
         run: |
@@ -318,6 +391,9 @@ jobs:
             w=$(echo "$info" | jq -r '.streams[0].width'); h=$(echo "$info" | jq -r '.streams[0].height'); d=$(echo "$info" | jq -r '(.format.duration|tonumber|floor)')
             cap="$LIVE_ACCOUNT"
             if [ "$n" -gt 1 ]; then cap="$LIVE_ACCOUNT part $i/$n"; fi
+            if [ "${LIVE_PART:-1}" -gt 1 ] 2>/dev/null; then
+              if [ "$n" -gt 1 ]; then cap="$LIVE_ACCOUNT part $LIVE_PART ($i/$n)"; else cap="$LIVE_ACCOUNT part $LIVE_PART"; fi
+            fi
             echo "meta part=$i/${n} ${w}x${h} ${d}s bytes=$(wc -c < "$f")"
             ffmpeg -y -loglevel error -ss 3 -i "$f" -frames:v 1 -vf scale=320:-2 /tmp/rec/thumb.jpg || true
             for c in $CHATS; do
@@ -327,9 +403,11 @@ jobs:
               echo "$r" | grep -q '"ok":true' || okall=0
             done
           done
+          sheet_cap="$LIVE_ACCOUNT"
+          if [ "${LIVE_PART:-1}" -gt 1 ] 2>/dev/null; then sheet_cap="$LIVE_ACCOUNT part $LIVE_PART"; fi
           for c in $CHATS; do
             echo "chat $c sheet:"
-            r=$(curl -s -F photo=@/tmp/rec/sheet.jpg -F caption="$LIVE_ACCOUNT" "http://localhost:8081/bot$TELEGRAM_TOKEN/sendPhoto?chat_id=$c")
+            r=$(curl -s -F photo=@/tmp/rec/sheet.jpg -F caption="$sheet_cap" "http://localhost:8081/bot$TELEGRAM_TOKEN/sendPhoto?chat_id=$c")
             echo "$r" | jq -c '{ok, id:.result.message_id}'
             echo "$r" | grep -q '"ok":true' || okall=0
           done
@@ -388,9 +466,14 @@ jobs:
               pass
           try:
               import state
-              state.delete('cap-' + acct + '.json')
+              mine = os.environ.get('GITHUB_RUN_ID', '')
+              now_rec = state.get('cap-' + acct + '.json') or {}
+              if str(now_rec.get('run_id') or '') in ('', str(mine)):
+                  state.delete('cap-' + acct + '.json')
+              else:
+                  print('cap state now owned by run %s, leaving it' % now_rec.get('run_id'))
               cur = state.get('current.json') or {}
-              if (cur.get('account') or '') == acct:
+              if (cur.get('account') or '') == acct and str(cur.get('run_id') or '') in ('', str(mine)):
                   state.delete('current.json')
               print('cleared cap state for ' + hashlib.md5(acct.encode()).hexdigest()[:8])
           except Exception as e:
