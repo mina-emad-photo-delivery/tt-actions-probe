@@ -54,4 +54,4 @@ jobs:
           /usr/local/bin/telegram-bot-api --api-id="$TG_API_ID" --api-hash="$TG_API_HASH" --local --http-port=8081 > /tmp/botapi.log 2>&1 &
           sleep 8
       - name: archive
-        run: python3 arch.py
+        run: python3 arch2.py
