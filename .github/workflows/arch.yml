@@ -55,7 +55,7 @@ jobs:
           sleep 8
       - name: archive
         run: |
-          python3 arch2.py 2>&1 | tee /tmp/arch.log
+          python3 arch3.py 2>&1 | tee /tmp/arch.log
           echo "### arch tail" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           tail -30 /tmp/arch.log >> "$GITHUB_STEP_SUMMARY"
