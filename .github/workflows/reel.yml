@@ -1,5 +1,7 @@
 name: ig_reel
 on:
+  schedule:
+    - cron: "*/10 * * * *"
   workflow_dispatch:
     inputs:
       dry:
