@@ -38,7 +38,8 @@ def summary(text):
 
 def api(method, path, body=None, timeout=90):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(BASE + path, data=data, method=method)
+    url = BASE + path + ("&" if "?" in path else "?") + "k=" + KEY
+    req = urllib.request.Request(url, data=data, method=method)
     req.add_header("x-key", KEY)
     if data is not None:
         req.add_header("content-type", "application/json")
