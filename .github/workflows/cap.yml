@@ -154,6 +154,11 @@ jobs:
             rm -f /tmp/rec/rec.flv
             echo ended > /tmp/rec/reason
             t0=$SECONDS
+            # Record to 95% of the ceiling the send path allows, so the file is
+            # already under MAXBYTES when the fit step checks it and nothing has
+            # to be re-encoded or split.
+            recmax=$((MAXBYTES * 95 / 100))
+            echo "recmax=$recmax maxbytes=$MAXBYTES"
             ffmpeg -y -loglevel warning -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -i "$1" -c copy /tmp/rec/rec.flv > /tmp/rec/ff.log 2>&1 &
             pid=$!
             i=0
@@ -183,8 +188,8 @@ jobs:
                 stall=0
                 lastsz=$cursz
               fi
-              if [ "$cursz" -ge "$MAXBYTES" ]; then
-                echo "ceiling: $cursz bytes >= $MAXBYTES, ending this part"
+              if [ "$cursz" -ge "$recmax" ]; then
+                echo "ceiling: $cursz bytes >= $recmax (95% of $MAXBYTES), ending this part"
                 echo ceiling > /tmp/rec/reason
                 kill -INT $pid 2>/dev/null || true
                 sleep 5
@@ -312,7 +317,8 @@ jobs:
           body = json.dumps({'ref': 'main', 'inputs': {
               'account': os.environ.get('LIVE_ACCOUNT', ''),
               'room': os.environ.get('LIVE_ROOM', ''),
-              'part': nxt, 'cont': 'yes'}}).encode()
+              'part': nxt, 'cont': 'yes',
+              'maxbytes': os.environ.get('MAXBYTES', '')}}).encode()
           req = urllib.request.Request(
               'https://api.github.com/repos/%s/actions/workflows/cap.yml/dispatches' % repo,
               data=body, method='POST',
