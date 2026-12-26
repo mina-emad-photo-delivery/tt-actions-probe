@@ -37,6 +37,13 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - name: pending cache
+        uses: actions/cache@v4
+        with:
+          path: arch_pending.json
+          key: arch-pending-${{ github.run_id }}
+          restore-keys: |
+            arch-pending-
       - name: cache
         uses: actions/cache@v4
         with:
@@ -55,7 +62,7 @@ jobs:
           sleep 8
       - name: archive
         run: |
-          python3 arch4.py 2>&1 | tee /tmp/arch.log
+          python3 arch5.py 2>&1 | tee /tmp/arch.log
           echo "### arch tail" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           tail -30 /tmp/arch.log >> "$GITHUB_STEP_SUMMARY"
