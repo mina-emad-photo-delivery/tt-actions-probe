@@ -42,4 +42,4 @@ jobs:
           /usr/local/bin/telegram-bot-api --api-id="$TG_API_ID" --api-hash="$TG_API_HASH" --local --http-port=8081 > /tmp/botapi.log 2>&1 &
           sleep 8
       - name: reels
-        run: python3 ig_reel2.py
+        run: python3 ig_reel3.py
