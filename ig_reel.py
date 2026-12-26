@@ -11,15 +11,17 @@ import os
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 import requests
 
 BASE = os.environ.get("IG_BASE", "https://ig-archiver.hollogollo9090-635.workers.dev").rstrip("/")
-KEY = os.environ.get("TELEGRAM_TOKEN", "")
+KEY = os.environ.get("IG_RUN_KEY", "")      # the archiver Worker run key
+TOKEN = os.environ.get("TELEGRAM_TOKEN", "")  # the bot that posts
 CHATS = os.environ.get("CHATS", "5944470754 1030104024").split()
 DRY = os.environ.get("DRY", "no").lower().startswith("y")
-TG = "http://127.0.0.1:8081/bot" + KEY
+TG = "http://127.0.0.1:8081/bot" + TOKEN
 TMP = "/tmp/reels"
 
 
@@ -92,10 +94,16 @@ def send_video(path, caption, cover):
 
 
 def main():
-    if not KEY:
-        print("no token, nothing to do")
+    if not KEY or not TOKEN:
+        print("missing IG_RUN_KEY or TELEGRAM_TOKEN, nothing to do")
         return 0
-    items = queue()
+    try:
+        items = queue()
+    except urllib.error.HTTPError as e:
+        if e.code == 403:
+            print("queue not authorised yet (403), nothing to do")
+            return 0
+        raise
     print("queue: %d" % len(items))
     if DRY:
         for it in items:
