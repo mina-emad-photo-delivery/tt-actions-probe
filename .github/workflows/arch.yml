@@ -17,7 +17,6 @@ on:
         required: false
         default: ""
 env:
-  ARCH_CHATS: "5944470754"
   TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN_ARCH }}
   ARCH_RUN_KEY: ${{ secrets.ARCH_RUN_KEY }}
   STATE_KEY: ${{ secrets.TELEGRAM_TOKEN_REC }}
