@@ -43,11 +43,5 @@ jobs:
           if [ ! -x /usr/local/bin/telegram-bot-api ]; then echo "bot api binary missing from cache"; exit 1; fi
           /usr/local/bin/telegram-bot-api --api-id="$TG_API_ID" --api-hash="$TG_API_HASH" --local --http-port=8081 > /tmp/botapi.log 2>&1 &
           sleep 8
-      - name: probe queue
-        run: |
-          echo "IG_RUN_KEY length: ${#IG_RUN_KEY}"
-          echo "TELEGRAM_TOKEN length: ${#TELEGRAM_TOKEN}"
-          DRY=yes python3 ig_reel.py || true
-          exit 1
       - name: reels
-        run: python3 ig_reel.py
+        run: python3 ig_reel2.py
