@@ -167,7 +167,7 @@ jobs:
             if [ "$islive" = "true" ] && [ -n "$room" ] && [ "$room" != "null" ]; then echo "$u $room" >> /tmp/scan/live.txt; fi
           done
           python3 - <<'PY'
-          import json, os, hashlib
+          import json, os, hashlib, datetime
           watch = os.environ['WATCH'].split()
           try:
               state = json.load(open('state/watch.json'))
@@ -183,13 +183,40 @@ jobs:
           slots = 5 - active
           if slots < 0:
               slots = 0
+          def held(u, r):
+              h = hashlib.md5(u.encode()).hexdigest()[:8]
+              try:
+                  d = json.load(open('locks/cap-%s.json' % h))
+              except Exception:
+                  return False
+              if str(d.get('room') or '') != r:
+                  return False
+              try:
+                  t = datetime.datetime.strptime(d.get('started_at') or '', '%Y-%m-%dT%H:%M:%SZ')
+              except Exception:
+                  return False
+              return (datetime.datetime.utcnow() - t).total_seconds() < 6000
+          def ended_clean(u, r):
+              h = hashlib.md5(u.encode()).hexdigest()[:8]
+              try:
+                  d = json.load(open('ends/cap-%s.json' % h))
+              except Exception:
+                  return False
+              return str(d.get('room') or '') == r and str(d.get('reason') or '') == 'ended'
+          # A room counts as done only when the last capture of it ended because the
+          # live ended. A capture that was cancelled, failed, or stopped for any other
+          # reason is picked up again while the live is still up, as long as no
+          # capture holds the room right now (the repo lock, 6000s window).
           picks = []
+          again = []
           for u in watch:
               r = live.get(u)
               if not r:
                   continue
-              if u != force and state.get(u) == r:
+              if u != force and state.get(u) == r and (held(u, r) or ended_clean(u, r)):
                   continue
+              if u != force and state.get(u) == r:
+                  again.append((u, r))
               picks.append((u, r))
               if len(picks) >= slots:
                   break
@@ -197,9 +224,11 @@ jobs:
               for u, r in picks:
                   f.write('%s %s\n' % (u, r))
           already = sum(1 for u in watch if live.get(u) and state.get(u) == live.get(u))
-          print('live_now=%d already_recorded=%d active=%d slots=%d picks=%d' % (len(live), already, active, slots, len(picks)))
+          print('live_now=%d already_recorded=%d active=%d slots=%d picks=%d again=%d' % (
+              len(live), already, active, slots, len(picks), len(again)))
           for u, r in picks:
-              print('pick %s %s' % (hashlib.md5(u.encode()).hexdigest()[:8], r))
+              print('pick %s %s%s' % (hashlib.md5(u.encode()).hexdigest()[:8], r,
+                                      ' (re-dispatch)' if (u, r) in again else ''))
           PY
           if [ "$DRY" = "yes" ]; then
             echo "dry run: not dispatching"
