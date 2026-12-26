@@ -10,6 +10,7 @@ on:
         default: "no"
 env:
   TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN_ARCH }}
+  IG_RUN_KEY: ${{ secrets.IG_ARCHIVER_RUN_KEY }}
   IG_BASE: https://ig-archiver.hollogollo9090-635.workers.dev
   TG_API_ID: ${{ secrets.TG_API_ID }}
   TG_API_HASH: ${{ secrets.TG_API_HASH }}
