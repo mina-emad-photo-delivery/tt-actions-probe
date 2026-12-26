@@ -567,6 +567,30 @@ jobs:
           except Exception as e:
               print('cap state cleanup failed: %s' % e)
           PYD
+          python3 - <<'PYM'
+          import datetime, hashlib, json, os
+          acct = os.environ.get('LIVE_ACCOUNT', '')
+          h = hashlib.md5(acct.encode()).hexdigest()[:8]
+          try:
+              reason = open('/tmp/rec/reason').read().strip() or 'none'
+          except Exception:
+              reason = 'none'
+          if reason == 'ended' and not os.path.exists('/tmp/rec/sent_ok'):
+              reason = 'ended-unsent'
+          try:
+              os.makedirs('ends', exist_ok=True)
+          except Exception:
+              pass
+          json.dump({'room': os.environ.get('LIVE_ROOM', ''), 'reason': reason,
+                     'run_id': os.environ.get('GITHUB_RUN_ID', ''),
+                     'part': int(os.environ.get('LIVE_PART') or '1'),
+                     'at': datetime.datetime.utcnow().replace(microsecond=0).isoformat() + 'Z'},
+                    open('ends/cap-%s.json' % h, 'w'), indent=1)
+          print('end marker %s room %s reason %s' % (h, os.environ.get('LIVE_ROOM', ''), reason))
+          PYM
+          git add -A ends || true
+          git commit -q -m "end: $LIVE_ROOM" || true
+          git push -q origin HEAD:main || (git pull --rebase --autostash -q && git push) || true
           git add -A state || true
           if [ ! -f /tmp/rec/sent_ok ]; then
             git commit -m "failed: $LIVE_ROOM" || true
