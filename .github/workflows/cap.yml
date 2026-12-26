@@ -58,7 +58,7 @@ jobs:
         run: |
           mkdir -p /tmp/rec
           python3 - <<'PYG'
-          import datetime, os
+          import hashlib, datetime, os
           import state
           acct = os.environ.get('LIVE_ACCOUNT', '')
           room = os.environ.get('LIVE_ROOM', '')
@@ -73,12 +73,12 @@ jobs:
           except Exception:
               pass
           if other and other != mine and same_room and fresh:
-              print('another capture already owns %s room %s (run %s), leaving it alone' % (acct, room, other))
+              print('another capture already owns %s room %s (run %s), leaving it alone' % (hashlib.md5(acct.encode()).hexdigest()[:8], room, other))
               open('/tmp/rec/skip', 'w').write('1')
           PYG
           if [ -f /tmp/rec/skip ]; then exit 0; fi
           python3 - <<'PYC'
-          import json, os, datetime
+          import hashlib, json, os, datetime
           rec = {'account': os.environ.get('LIVE_ACCOUNT',''), 'room': os.environ.get('LIVE_ROOM',''),
                  'started_at': datetime.datetime.utcnow().replace(microsecond=0).isoformat()+'Z',
                  'run_id': os.environ.get('GITHUB_RUN_ID','')}
@@ -88,15 +88,15 @@ jobs:
               print('store cap=%s current=%s' % (state.put('cap-' + rec['account'] + '.json', rec), state.put('current.json', rec)))
           except Exception as e:
               print('store current.json failed: %s' % e)
-          print('current.json written for ' + rec['account'])
+          print('current.json written for ' + hashlib.md5(rec['account'].encode()).hexdigest()[:8])
           PYC
           git config user.name "watch-bot"
           git config user.email "watch-bot@users.noreply.github.com"
           git add state/current.json || true
-          git commit -m "recording: $LIVE_ACCOUNT $LIVE_ROOM" || true
+          git commit -m "recording: $LIVE_ROOM" || true
           git push || (git pull --rebase --autostash -q && git push) || true
           cat > /tmp/getflv.py <<'PYF'
-          import json, os, urllib.request
+          import hashlib, json, os, urllib.request
           rid = (os.environ.get('LIVE_ROOM') or '').strip()
           out = ''
           if rid:
@@ -169,7 +169,7 @@ jobs:
               if [ $((n % 12)) -eq 0 ]; then
                 PYTHONPATH="$PWD" python3 /tmp/sizeupd.py "$(wc -c < /tmp/rec/rec.flv 2>/dev/null || echo 0)"
                 git add state/current.json || true
-                git commit -m "size: $LIVE_ACCOUNT" || true
+                git commit -m "size: $LIVE_ROOM" || true
                 git push || (git pull --rebase --autostash -q && git push) || true
                 echo "size update bytes=$(wc -c < /tmp/rec/rec.flv 2>/dev/null || echo 0)"
               fi
@@ -187,7 +187,7 @@ jobs:
           }
           SHF
           cat > /tmp/stopcheck.py <<'PYQ'
-          import base64, json, os, sys, urllib.request
+          import hashlib, base64, json, os, sys, urllib.request
           sys.path.insert(0, os.getcwd())
           rid = os.environ.get('GITHUB_RUN_ID', '')
           j = None
@@ -210,7 +210,7 @@ jobs:
           print('stop' if j and str(j.get('run_id')) == str(rid) else 'go')
           PYQ
           cat > /tmp/sizeupd.py <<'PYB'
-          import json, sys, os
+          import hashlib, json, sys, os
           import state
           key = 'cap-' + (os.environ.get('LIVE_ACCOUNT') or '') + '.json'
           d = state.get(key) or {}
@@ -349,7 +349,7 @@ jobs:
             exit 0
           fi
           python3 - <<'PYD'
-          import json, os, datetime
+          import hashlib, json, os, datetime
           acct = os.environ.get('LIVE_ACCOUNT','')
           now = datetime.datetime.utcnow().replace(microsecond=0).isoformat()+'Z'
           meta = {}
@@ -368,7 +368,7 @@ jobs:
               d.append({'account': acct, 'bytes': int(meta.get('bytes', 0) or 0),
                         'duration': int(meta.get('dur', 0) or 0), 'at': now})
               json.dump(d[-200:], open('state/delivered.json','w'), indent=1)
-              print('delivered ' + acct)
+              print('delivered ' + hashlib.md5(acct.encode()).hexdigest()[:8])
           else:
               try:
                   f = json.load(open('state/failed.json'))
@@ -376,7 +376,7 @@ jobs:
                   f = []
               f.append({'account': acct, 'reason': 'التسجيل ماقدرش يتبعت', 'at': now})
               json.dump(f[-100:], open('state/failed.json','w'), indent=1)
-              print('failed ' + acct)
+              print('failed ' + hashlib.md5(acct.encode()).hexdigest()[:8])
           try:
               os.remove('state/current.json')
           except Exception:
@@ -387,13 +387,13 @@ jobs:
               cur = state.get('current.json') or {}
               if (cur.get('account') or '') == acct:
                   state.delete('current.json')
-              print('cleared cap state for ' + acct)
+              print('cleared cap state for ' + hashlib.md5(acct.encode()).hexdigest()[:8])
           except Exception as e:
               print('cap state cleanup failed: %s' % e)
           PYD
           git add -A state || true
           if [ ! -f /tmp/rec/sent_ok ]; then
-            git commit -m "failed: $LIVE_ACCOUNT" || true
+            git commit -m "failed: $LIVE_ROOM" || true
             git push || (git pull --rebase --autostash -q && git push) || true
             echo "not sent, failure recorded"; exit 0
           fi
@@ -404,7 +404,7 @@ jobs:
           git config user.name "watch-bot"
           git config user.email "watch-bot@users.noreply.github.com"
           git add state/watch.json || true
-          git commit -m "state: $LIVE_ACCOUNT $LIVE_ROOM" || true
+          git commit -m "state: $LIVE_ROOM" || true
           git push || (git pull --rebase --autostash -q && git push) || true
       - name: notify failure
         if: failure()
