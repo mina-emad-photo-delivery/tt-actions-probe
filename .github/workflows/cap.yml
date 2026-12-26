@@ -342,18 +342,26 @@ jobs:
           PYB
           . /tmp/capture.sh
           got=0
-          u1=$(timeout 45 python3 /tmp/getflv.py | sed -n 's/^URL=//p')
-          echo "source=roominfo url_len=${#u1}"
-          if [ -n "$u1" ]; then if try_capture "$u1"; then got=1; fi; fi
-          if [ "$got" = "0" ]; then
+          # One pass of the source ladder. A transient miss here used to end the
+          # capture and fire the failure notice into his chat, so a miss now gets
+          # a pause and one more full pass before anything is reported.
+          ladder() {
+            u1=$(timeout 45 python3 /tmp/getflv.py | sed -n 's/^URL=//p')
+            echo "source=roominfo url_len=${#u1}"
+            if [ -n "$u1" ]; then if try_capture "$u1"; then return 0; fi; fi
             u2=$(timeout 90 yt-dlp -f flv-hd -g "https://www.tiktok.com/@${LIVE_ACCOUNT}/live" 2>/dev/null | head -1)
             echo "source=flv-hd url_len=${#u2}"
-            if [ -n "$u2" ]; then if try_capture "$u2"; then got=1; fi; fi
-          fi
-          if [ "$got" = "0" ]; then
+            if [ -n "$u2" ]; then if try_capture "$u2"; then return 0; fi; fi
             u3=$(timeout 90 yt-dlp -f "bv*+ba/b" -g "https://www.tiktok.com/@${LIVE_ACCOUNT}/live" 2>/dev/null | head -1)
             echo "source=bv+ba url_len=${#u3}"
-            if [ -n "$u3" ]; then if try_capture "$u3"; then got=1; fi; fi
+            if [ -n "$u3" ]; then if try_capture "$u3"; then return 0; fi; fi
+            return 1
+          }
+          if ladder; then got=1; fi
+          if [ "$got" = "0" ]; then
+            echo "retry: no source on the first pass, waiting 75s then running the whole ladder again"
+            sleep 75
+            if ladder; then got=1; fi
           fi
           echo "capture_success=$got"
           if [ "$got" = "1" ] && [ -s /tmp/rec/rec.flv ]; then
