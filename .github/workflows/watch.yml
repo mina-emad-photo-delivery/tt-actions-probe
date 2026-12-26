@@ -145,18 +145,18 @@ jobs:
             if [ -n "$W" ]; then WATCH="$W"; fi
             echo "watchlist from state: $(echo $WATCH | wc -w) accounts"
           fi
-          echo "using MAXSECS=$MAXSECS dry=$DRY force=$FORCE"
+          echo "using MAXSECS=$MAXSECS dry=$DRY force=$([ -n "$FORCE" ] && echo set || echo none)"
           mkdir -p /tmp/scan
           : > /tmp/scan/live.txt
           for u in $WATCH; do
             j=$(timeout 90 yt-dlp -J --no-warnings --no-playlist --socket-timeout 15 "https://www.tiktok.com/@$u/live" 2>"/tmp/scan/$u.err")
             islive=$(printf '%s' "$j" | jq -r '.is_live // false' 2>/dev/null)
             room=$(printf '%s' "$j" | jq -r '.id // ""' 2>/dev/null)
-            echo "$u live=$islive room=${room:-none} err=$(head -c 100 "/tmp/scan/$u.err" | tr '\n' ' ')"
+            echo "$(printf '%s' "$u" | md5sum | cut -c1-8) live=$islive room=${room:-none} err=$(head -c 100 "/tmp/scan/$u.err" | tr '\n' ' ')"
             if [ "$islive" = "true" ] && [ -n "$room" ] && [ "$room" != "null" ]; then echo "$u $room" >> /tmp/scan/live.txt; fi
           done
           python3 - <<'PY'
-          import json, os
+          import json, os, hashlib
           watch = os.environ['WATCH'].split()
           try:
               state = json.load(open('state/watch.json'))
@@ -188,7 +188,7 @@ jobs:
           already = sum(1 for u in watch if live.get(u) and state.get(u) == live.get(u))
           print('live_now=%d already_recorded=%d active=%d slots=%d picks=%d' % (len(live), already, active, slots, len(picks)))
           for u, r in picks:
-              print('pick %s %s' % (u, r))
+              print('pick %s %s' % (hashlib.md5(u.encode()).hexdigest()[:8], r))
           PY
           if [ "$DRY" = "yes" ]; then
             echo "dry run: not dispatching"
@@ -196,11 +196,11 @@ jobs:
           fi
           while read -r u r; do
             [ -z "$u" ] && continue
-            echo "dispatch cap for $u room $r"
+            echo "dispatch cap for $(printf '%s' "$u" | md5sum | cut -c1-8) room $r"
             if gh workflow run cap.yml --repo "$GITHUB_REPOSITORY" --ref main -f account="$u" -f room="$r"; then
-              echo "dispatched $u"
+              echo "dispatched $(printf '%s' "$u" | md5sum | cut -c1-8)"
             else
-              echo "dispatch failed for $u"
+              echo "dispatch failed for $(printf '%s' "$u" | md5sum | cut -c1-8)"
             fi
           done < /tmp/scan/picks.txt
           python3 - <<'PY'
