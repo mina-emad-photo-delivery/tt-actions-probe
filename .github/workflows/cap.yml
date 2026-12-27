@@ -25,6 +25,10 @@ on:
         description: "byte ceiling for this part (empty = default)"
         required: false
         default: ""
+      probe:
+        description: "yes = one short test capture, never hands off to a continuation"
+        required: false
+        default: ""
 permissions:
   contents: write
   id-token: write
@@ -44,6 +48,7 @@ env:
   DRY: "no"
   LIVE_PART: ${{ github.event.inputs.part }}
   LIVE_CONT: ${{ github.event.inputs.cont }}
+  LIVE_PROBE: ${{ github.event.inputs.probe }}
 concurrency:
   group: cap-${{ github.event.inputs.account }}-p${{ github.event.inputs.part }}
   cancel-in-progress: false
@@ -391,6 +396,13 @@ jobs:
         run: |
           reason=$(cat /tmp/rec/reason 2>/dev/null || echo ended)
           echo "reason=$reason part=$LIVE_PART"
+          # A probe is a fixed short test capture: whatever ceiling it hits, it
+          # ends there and never dispatches a continuation. Real recordings keep
+          # the handoff.
+          if [ "$LIVE_PROBE" = "yes" ]; then
+            echo "probe: no continuation"
+            exit 0
+          fi
           if [ "$reason" != "ceiling" ] && [ "$reason" != "budget" ]; then
             echo "no continuation: the part ended because the live stopped"
             exit 0
