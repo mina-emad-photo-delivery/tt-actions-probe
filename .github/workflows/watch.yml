@@ -167,7 +167,7 @@ jobs:
             if [ "$islive" = "true" ] && [ -n "$room" ] && [ "$room" != "null" ]; then echo "$u $room" >> /tmp/scan/live.txt; fi
           done
           python3 - <<'PY'
-          import json, os, hashlib, datetime
+          import json, os, hashlib, datetime, urllib.request
           watch = os.environ['WATCH'].split()
           try:
               state = json.load(open('state/watch.json'))
@@ -183,11 +183,25 @@ jobs:
           slots = 5 - active
           if slots < 0:
               slots = 0
+          def run_open(rid):
+              # A capture can run for hours, so the lock's age alone cannot say
+              # whether it is still going. Ask the Actions API about the run that
+              # wrote it; if the answer is unclear, assume it is still running.
+              try:
+                  req = urllib.request.Request(
+                      'https://api.github.com/repos/%s/actions/runs/%s' % (os.environ.get('GITHUB_REPOSITORY', ''), rid),
+                      headers={'authorization': 'Bearer ' + os.environ.get('GH_TOKEN', ''),
+                               'accept': 'application/vnd.github+json',
+                               'user-agent': 'watch-scan'})
+                  d = json.load(urllib.request.urlopen(req, timeout=20))
+                  return str(d.get('status') or '') in ('in_progress', 'queued', 'pending', 'waiting')
+              except Exception:
+                  return True
           def held(u, r=None):
-              # Any fresh lock for this account means a capture owns it, whatever
-              # room it started on: an account cannot record two streams at once,
-              # and a live that restarts with a new room must not spawn a second
-              # capture while the first is still running.
+              # Any lock for this account that a live run wrote means a capture owns
+              # it, whatever room it started on: an account cannot record two streams
+              # at once, and a live that restarts with a new room must not spawn a
+              # second capture while the first is still running.
               h = hashlib.md5(u.encode()).hexdigest()[:8]
               try:
                   d = json.load(open('locks/cap-%s.json' % h))
@@ -195,9 +209,15 @@ jobs:
                   return False
               try:
                   t = datetime.datetime.strptime(d.get('started_at') or '', '%Y-%m-%dT%H:%M:%SZ')
+                  age = (datetime.datetime.utcnow() - t).total_seconds()
               except Exception:
                   return False
-              return (datetime.datetime.utcnow() - t).total_seconds() < 6000
+              if age < 6000:
+                  return True
+              rid = str(d.get('run_id') or '')
+              if not rid:
+                  return False
+              return run_open(rid)
           def ended_clean(u, r):
               h = hashlib.md5(u.encode()).hexdigest()[:8]
               try:
