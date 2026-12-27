@@ -626,7 +626,7 @@ jobs:
           except Exception as e:
               print('cap state cleanup failed: %s' % e)
           PYD
-          python3 - <<'PYM'
+          cat > /tmp/write_end.py <<'PYM'
           import datetime, hashlib, json, os
           acct = os.environ.get('LIVE_ACCOUNT', '')
           h = hashlib.md5(acct.encode()).hexdigest()[:8]
@@ -668,9 +668,21 @@ jobs:
                     open('ends/cap-%s.json' % h, 'w'), indent=1)
           print('end marker %s room %s reason %s' % (h, os.environ.get('LIVE_ROOM', ''), reason))
           PYM
+          python3 /tmp/write_end.py
           git add -A ends || true
           git commit -q -m "end: $LIVE_ROOM" || true
-          git push -q origin HEAD:main || (git pull --rebase --autostash -q && git push) || true
+          for i in 1 2 3; do
+            if git push -q origin HEAD:main >/dev/null 2>&1; then echo "end marker pushed"; break; fi
+            echo "end marker push retry $i"
+            git fetch -q origin main || true
+            git reset -q --hard origin/main || true
+            python3 /tmp/write_end.py
+            git add -A ends || true
+            git commit -q -m "end: $LIVE_ROOM retry $i" || true
+            sleep 3
+          done
+          git add -A ends || true
+          git commit -q -m "end: $LIVE_ROOM" || true
           git add -A state || true
           if [ ! -f /tmp/rec/sent_ok ]; then
             git commit -m "failed: $LIVE_ROOM" || true
