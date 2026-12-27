@@ -380,11 +380,11 @@ jobs:
           fi
           echo "capture_success=$got"
           if [ "$got" = "1" ] && [ -s /tmp/rec/rec.flv ]; then
-            ffmpeg -y -loglevel error -i /tmp/rec/rec.flv -c copy -movflags +faststart /tmp/rec/rec.mp4 || cp /tmp/rec/rec.flv /tmp/rec/rec.mp4
             flv="captured"
           else
             flv=""
           fi
+          echo "raw_flv_bytes=$(wc -c < /tmp/rec/rec.flv 2>/dev/null || echo 0)"
           ls -l /tmp/rec || true
       - name: handoff
         if: env.LIVE_ACCOUNT != '' && env.DRY != 'yes'
@@ -422,19 +422,47 @@ jobs:
       - name: fit
         if: env.LIVE_ACCOUNT != ''
         run: |
+          src=/tmp/rec/rec.flv
           f=/tmp/rec/rec.mp4
+          [ -s "$src" ] || { echo "no file"; exit 0; }
+          # Phone-safe encode. A stock Android/iOS gallery opens H.264 High,
+          # level <= 4.0, 8-bit yuv420p, AAC, moov at the front. A live FLV can
+          # carry anything (non-IDR start, mid-stream SPS change, HE-AAC, odd
+          # colour tags) and a stream copy keeps it, which is what shows up as
+          # a green screen with corrupt lines at the top. So every part is
+          # re-encoded here: same resolution, same length, one file per part.
+          dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$src" 2>/dev/null | cut -d. -f1)
+          [ -n "$dur" ] || dur=1
+          vmax=$(python3 -c "print(max(400000, int($MAXBYTES*0.9*8/max(1,$dur))))")
+          echo "encode: dur=${dur}s vmax=${vmax}bps"
+          enc=0
+          for pre in veryfast superfast; do
+            rm -f "$f"
+            if ffmpeg -y -loglevel error -i "$src" -map 0:v:0 -map 0:a:0? -sn -dn \
+                 -c:v libx264 -preset "$pre" -crf 23 -maxrate "$vmax" -bufsize "$((vmax*2))" \
+                 -profile:v high -level:v 4.0 -pix_fmt yuv420p \
+                 -c:a aac -b:a 128k -ac 2 \
+                 -movflags +faststart "$f"; then enc=1; echo "encode=$pre ok"; break; fi
+            echo "encode=$pre failed"
+          done
+          if [ "$enc" = "0" ]; then
+            echo "ENCODE_FAILED: falling back to stream copy, this part may not open in a gallery"
+            rm -f "$f"
+            ffmpeg -y -loglevel error -i "$src" -c copy -movflags +faststart "$f" || cp "$src" "$f"
+          fi
           [ -s "$f" ] || { echo "no file"; exit 0; }
+          echo "sent-format: $(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,profile,level,pix_fmt,width,height,bits_per_raw_sample -show_entries format=duration,size -of json "$f" | jq -c '{video: .streams[0], file: .format}')"
           sz=$(wc -c < "$f")
           echo "size=$sz max=$MAXBYTES"
           if [ "$sz" -gt "$MAXBYTES" ]; then
             echo "over ceiling: re-encode 720p crf30"
-            ffmpeg -y -loglevel error -i "$f" -vf "scale=-2:720" -c:v libx264 -preset veryfast -crf 30 -c:a aac -b:a 96k /tmp/rec/small.mp4 || true
+            ffmpeg -y -loglevel error -i "$f" -vf "scale=-2:720" -c:v libx264 -preset veryfast -crf 30 -profile:v high -level:v 4.0 -pix_fmt yuv420p -c:a aac -b:a 96k -ac 2 -movflags +faststart /tmp/rec/small.mp4 || true
             if [ -s /tmp/rec/small.mp4 ]; then mv /tmp/rec/small.mp4 "$f"; fi
             sz=$(wc -c < "$f"); echo "after_720p=$sz"
           fi
           if [ "$sz" -gt "$MAXBYTES" ]; then
             echo "still over ceiling: re-encode 480p crf32"
-            ffmpeg -y -loglevel error -i "$f" -vf "scale=-2:480" -c:v libx264 -preset veryfast -crf 32 -c:a aac -b:a 64k /tmp/rec/small2.mp4 || true
+            ffmpeg -y -loglevel error -i "$f" -vf "scale=-2:480" -c:v libx264 -preset veryfast -crf 32 -profile:v high -level:v 4.0 -pix_fmt yuv420p -c:a aac -b:a 64k -ac 2 -movflags +faststart /tmp/rec/small2.mp4 || true
             if [ -s /tmp/rec/small2.mp4 ]; then mv /tmp/rec/small2.mp4 "$f"; fi
             sz=$(wc -c < "$f"); echo "after_480p=$sz"
           fi
