@@ -137,7 +137,7 @@ jobs:
           fi
           echo "repo lock committed"
           python3 - <<'PYG'
-          import hashlib, datetime, os
+          import hashlib, datetime, json, os
           import state
           acct = os.environ.get('LIVE_ACCOUNT', '')
           room = os.environ.get('LIVE_ROOM', '')
@@ -157,7 +157,22 @@ jobs:
               fresh = (datetime.datetime.utcnow() - t).total_seconds() < 6000
           except Exception:
               pass
-          if other and other != mine and same_room and fresh and cont != 'yes':
+          alive = fresh
+          if other and other != mine and not fresh:
+              # An owner older than the window may still be a capture that is
+              # running for hours. Ask the Actions API before taking the room.
+              try:
+                  import urllib.request as _u
+                  req = _u.Request('https://api.github.com/repos/%s/actions/runs/%s' % (
+                                       os.environ.get('GITHUB_REPOSITORY', ''), other),
+                                   headers={'authorization': 'Bearer ' + os.environ.get('GH_TOKEN', ''),
+                                            'accept': 'application/vnd.github+json',
+                                            'user-agent': 'cap-guard'})
+                  alive = str(json.load(_u.urlopen(req, timeout=20)).get('status') or '') in (
+                      'in_progress', 'queued', 'pending', 'waiting')
+              except Exception:
+                  alive = True
+          if other and other != mine and same_room and alive and cont != 'yes':
               print('state guard: run %s already owns %s room %s (started %s), skipping' % (other, hashlib.md5(acct.encode()).hexdigest()[:8], room, cur.get('started_at')))
               open('/tmp/rec/skip', 'w').write('1')
           PYG
