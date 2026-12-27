@@ -1,0 +1,77 @@
+name: compress_probe
+# Smallest possible probe for the compress-bot move: prove the local Bot API
+# server on a runner can see the compress bot and pull a file bigger than the
+# 20 MB cloud limit. It sends nothing to anyone; it only reads.
+on:
+  workflow_dispatch:
+env:
+  COMPRESS_TOKEN: ${{ secrets.TELEGRAM_TOKEN_COMPRESS }}
+  TG_API_ID: ${{ secrets.TG_API_ID }}
+  TG_API_HASH: ${{ secrets.TG_API_HASH }}
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: cache
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/bin/telegram-bot-api
+          key: botapi-bin-v1
+      - name: setup
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg jq curl
+      - name: bot api
+        run: |
+          if [ ! -x /usr/local/bin/telegram-bot-api ]; then echo "bot api binary missing from cache"; exit 1; fi
+          /usr/local/bin/telegram-bot-api --api-id="$TG_API_ID" --api-hash="$TG_API_HASH" --local --http-port=8081 > /tmp/botapi.log 2>&1 &
+          ok=0
+          for i in $(seq 1 40); do
+            sleep 1
+            if curl -s -m 2 "http://localhost:8081/bot$COMPRESS_TOKEN/getMe" | jq -e '.ok == true' >/dev/null 2>&1; then ok=1; echo "local server up after ${i}s"; break; fi
+          done
+          if [ "$ok" = "0" ]; then echo "local server did not answer"; tail -20 /tmp/botapi.log; exit 1; fi
+      - name: whoami
+        run: |
+          echo "--- getMe ---"
+          curl -s -m 20 "http://localhost:8081/bot$COMPRESS_TOKEN/getMe" | jq -c '{ok, id:.result.id, username:.result.username, is_bot:.result.is_bot}'
+          echo "--- webhook ---"
+          curl -s -m 20 "http://localhost:8081/bot$COMPRESS_TOKEN/getWebhookInfo" | jq -c '.result | {url, pending_update_count, last_error_date, last_error_message}'
+      - name: inbound file
+        run: |
+          curl -s -m 40 "http://localhost:8081/bot$COMPRESS_TOKEN/getUpdates?limit=20" > /tmp/upd.json
+          jq -c '{ok, n:((.result // [])|length), err:.description}' /tmp/upd.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open('/tmp/upd.json'))
+          best = None
+          for u in d.get('result') or []:
+              for k in ('message', 'edited_message', 'channel_post'):
+                  m = u.get(k) or {}
+                  for fk in ('video', 'document', 'video_note', 'audio'):
+                      f = m.get(fk)
+                      if f:
+                          size = f.get('file_size') or 0
+                          if not best or size > best[0]:
+                              best = (size, f.get('file_id'), fk, m.get('message_id'))
+          print('candidate:', best)
+          if best:
+              open('/tmp/fid', 'w').write(best[1])
+              open('/tmp/want', 'w').write(str(best[0]))
+          PY
+          if [ ! -s /tmp/fid ]; then
+            echo "no inbound file in the recent updates: the download path needs one video sent to the bot"
+            exit 0
+          fi
+          fid=$(cat /tmp/fid)
+          curl -s -m 40 "http://localhost:8081/bot$COMPRESS_TOKEN/getFile?file_id=$fid" | jq -c '{ok, size:.result.file_size, path:.result.file_path}'
+          fp=$(curl -s -m 40 "http://localhost:8081/bot$COMPRESS_TOKEN/getFile?file_id=$fid" | jq -r '.result.file_path // empty')
+          if [ -z "$fp" ]; then echo "getFile returned no path"; exit 1; fi
+          curl -s -m 900 -o /tmp/in.bin "http://localhost:8081/file/bot$COMPRESS_TOKEN/$fp"
+          echo "downloaded bytes=$(wc -c < /tmp/in.bin) telegram_says=$(cat /tmp/want)"
+          ffprobe -v error -show_entries stream=codec_name,profile,width,height,pix_fmt -show_entries format=duration,size -of json /tmp/in.bin | jq -c . || echo "not a media file"
+          df -h / | tail -1
