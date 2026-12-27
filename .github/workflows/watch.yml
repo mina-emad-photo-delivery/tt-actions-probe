@@ -183,13 +183,15 @@ jobs:
           slots = 5 - active
           if slots < 0:
               slots = 0
-          def held(u, r):
+          def held(u, r=None):
+              # Any fresh lock for this account means a capture owns it, whatever
+              # room it started on: an account cannot record two streams at once,
+              # and a live that restarts with a new room must not spawn a second
+              # capture while the first is still running.
               h = hashlib.md5(u.encode()).hexdigest()[:8]
               try:
                   d = json.load(open('locks/cap-%s.json' % h))
               except Exception:
-                  return False
-              if str(d.get('room') or '') != r:
                   return False
               try:
                   t = datetime.datetime.strptime(d.get('started_at') or '', '%Y-%m-%dT%H:%M:%SZ')
