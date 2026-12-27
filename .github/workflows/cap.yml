@@ -433,7 +433,8 @@ jobs:
           # re-encoded here: same resolution, same length, one file per part.
           dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$src" 2>/dev/null | cut -d. -f1)
           [ -n "$dur" ] || dur=1
-          vmax=$(python3 -c "print(max(400000, int($MAXBYTES*0.9*8/max(1,$dur))))")
+          # video bitrate cap so video + 128k audio still lands under 90% of the ceiling
+          vmax=$(python3 -c "print(max(300000, int($MAXBYTES*0.9*8/max(1,$dur)) - 160000))")
           echo "encode: dur=${dur}s vmax=${vmax}bps"
           enc=0
           for pre in veryfast superfast; do
