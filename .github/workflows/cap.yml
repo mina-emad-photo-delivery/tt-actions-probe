@@ -452,7 +452,8 @@ jobs:
             ffmpeg -y -loglevel error -i "$src" -c copy -movflags +faststart "$f" || cp "$src" "$f"
           fi
           [ -s "$f" ] || { echo "no file"; exit 0; }
-          echo "sent-format: $(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,profile,level,pix_fmt,width,height,bits_per_raw_sample -show_entries format=duration,size -of json "$f" | jq -c '{video: .streams[0], file: .format}')"
+          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,profile,level,pix_fmt,width,height,bits_per_raw_sample -show_entries format=duration,size -of json "$f" > /tmp/rec/fmt.json 2>/dev/null || true
+          echo "sent-format: $(tr -d '\n ' < /tmp/rec/fmt.json 2>/dev/null)"
           sz=$(wc -c < "$f")
           echo "size=$sz max=$MAXBYTES"
           if [ "$sz" -gt "$MAXBYTES" ]; then
@@ -522,6 +523,7 @@ jobs:
               echo "chat $c video $i/$n:"
               r=$(curl -s -F video=@"$f" -F thumbnail=@/tmp/rec/thumb.jpg -F width=$w -F height=$h -F duration=$d -F supports_streaming=true -F caption="$cap" "http://localhost:8081/bot$TELEGRAM_TOKEN/sendVideo?chat_id=$c")
               echo "$r" | jq -c '{ok, id:.result.message_id, w:.result.video.width, h:.result.video.height, d:.result.video.duration, size:.result.video.file_size}'
+              echo "video $c $(echo "$r" | jq -r '.result.message_id // 0')" >> /tmp/rec/ids.txt
               echo "$r" | grep -q '"ok":true' || okall=0
             done
           done
@@ -531,6 +533,7 @@ jobs:
             echo "chat $c sheet:"
             r=$(curl -s -F photo=@/tmp/rec/sheet.jpg -F caption="$sheet_cap" "http://localhost:8081/bot$TELEGRAM_TOKEN/sendPhoto?chat_id=$c")
             echo "$r" | jq -c '{ok, id:.result.message_id}'
+            echo "sheet $c $(echo "$r" | jq -r '.result.message_id // 0')" >> /tmp/rec/ids.txt
             echo "$r" | grep -q '"ok":true' || okall=0
           done
           if [ "$okall" = "1" ]; then touch /tmp/rec/sent_ok; echo "SENT_OK"; fi
@@ -625,10 +628,31 @@ jobs:
               os.makedirs('ends', exist_ok=True)
           except Exception:
               pass
+          fmt = ''
+          try:
+              fmt = json.load(open('/tmp/rec/fmt.json'))
+          except Exception:
+              fmt = ''
+          ids = []
+          try:
+              ids = [l.strip() for l in open('/tmp/rec/ids.txt') if l.strip()]
+          except Exception:
+              ids = []
+          meta = {}
+          try:
+              for tok in open('/tmp/rec/meta.txt').read().split():
+                  k, v = tok.split('=', 1)
+                  meta[k] = v
+          except Exception:
+              pass
           json.dump({'room': os.environ.get('LIVE_ROOM', ''), 'reason': reason,
                      'run_id': os.environ.get('GITHUB_RUN_ID', ''),
                      'part': int(os.environ.get('LIVE_PART') or '1'),
-                     'at': datetime.datetime.utcnow().replace(microsecond=0).isoformat() + 'Z'},
+                     'at': datetime.datetime.utcnow().replace(microsecond=0).isoformat() + 'Z',
+                     'sent': os.path.exists('/tmp/rec/sent_ok'),
+                     'bytes': int(meta.get('bytes', 0) or 0),
+                     'dur': int(meta.get('dur', 0) or 0),
+                     'ids': ids, 'fmt': fmt},
                     open('ends/cap-%s.json' % h, 'w'), indent=1)
           print('end marker %s room %s reason %s' % (h, os.environ.get('LIVE_ROOM', ''), reason))
           PYM
