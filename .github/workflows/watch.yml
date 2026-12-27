@@ -289,6 +289,33 @@ jobs:
         continue-on-error: true
         run: |
           gh workflow run arch.yml --repo "$GITHUB_REPOSITORY" --ref main -f dry=no || echo "arch dispatch failed, next scan tries again"
+      - name: reel tick
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          IG_RUN_KEY: ${{ secrets.IG_ARCHIVER_RUN_KEY }}
+          REEL_DRY: ${{ vars.REEL_TICK_DRY }}
+        run: |
+          # A queued reel normally waits for reel.yml's own schedule, and GitHub
+          # keeps dropping that schedule (four runs in twenty-two hours against a
+          # ten-minute cron), so drain the queue from here instead: this scan runs
+          # every ten minutes for real and already holds a token that dispatches.
+          # Nothing here can hurt the scan: it runs after the work, its failure is
+          # caught, and a queue that cannot be read just leaves the reel to the
+          # schedule as before.
+          q=$(curl -s -m 20 "https://ig-archiver.hollogollo9090-635.workers.dev/reelq?k=$IG_RUN_KEY" || true)
+          n=$(printf '%s' "$q" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d.get("q") or []))' 2>/dev/null || echo -1)
+          echo "reel queue: ${n} waiting"
+          if [ "$n" = "-1" ]; then echo "reel queue unreadable, leaving it to the schedule"; exit 0; fi
+          if [ "$n" -lt 1 ]; then exit 0; fi
+          if [ "$REEL_DRY" = "yes" ]; then echo "reel dry run: would dispatch reel.yml for $n queued"; exit 0; fi
+          if gh workflow run reel.yml --repo "$GITHUB_REPOSITORY" --ref main -f dry=no; then
+            echo "reel dispatch fired for $n queued"
+          else
+            echo "reel dispatch failed, next scan tries again"
+          fi
+
       - name: state push
         if: always()
         run: |
