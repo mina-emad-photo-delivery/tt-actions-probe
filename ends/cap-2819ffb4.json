@@ -1,0 +1,35 @@
+{
+ "room": "7724450032371387142",
+ "reason": "ended",
+ "run_id": "52376321588",
+ "part": 1,
+ "at": "2026-12-28T20:31:00Z",
+ "sent": true,
+ "bytes": 116901740,
+ "dur": 938,
+ "ids": [
+  "video 5944470754 2390",
+  "video 1030104024 2391",
+  "sheet 5944470754 2392",
+  "sheet 1030104024 2393"
+ ],
+ "fmt": {
+  "programs": [],
+  "stream_groups": [],
+  "streams": [
+   {
+    "codec_name": "h264",
+    "profile": "High",
+    "width": 640,
+    "height": 1280,
+    "pix_fmt": "yuv420p",
+    "level": 40,
+    "bits_per_raw_sample": "8"
+   }
+  ],
+  "format": {
+   "duration": "938.133008",
+   "size": "116901740"
+  }
+ }
+}
