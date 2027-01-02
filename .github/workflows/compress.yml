@@ -60,3 +60,22 @@ jobs:
           WORK_FACTOR: "2.2"
           UPLOAD_TIMEOUT: "1800"
         run: python3 compress_bot.py
+
+      - name: inbox artifact name
+        id: inboxname
+        if: always()
+        run: |
+          d=$(date -u +%Y-%m-%d)
+          f=$(ls -1 /tmp/inbox 2>/dev/null | head -1)
+          if [ -z "$f" ]; then n="inbox-$d"; else n="inbox-$d-$(printf '%s' "$f" | tr -d '\\/:<>|*?\"')"; fi
+          n=$(printf '%s' "$n" | cut -c1-200)
+          echo "name=$n" >> "$GITHUB_OUTPUT"
+
+      - name: inbox artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.inboxname.outputs.name }}
+          path: /tmp/inbox
+          if-no-files-found: ignore
+          retention-days: 90
