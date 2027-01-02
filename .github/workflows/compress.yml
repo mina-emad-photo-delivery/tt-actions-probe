@@ -1,0 +1,60 @@
+name: compress
+# Mina's video-compression bot (@MinaTech998_bot) on a free public-repo runner,
+# talking to a self-hosted telegram-bot-api server in --local mode so big
+# videos download and upload without the 20 MB cloud limit.
+# One long job at a time; the cron keeps a queued run ready so the handover
+# between runs is a few seconds.
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: compress-bot
+  cancel-in-progress: false
+env:
+  COMPRESS_TOKEN: ${{ secrets.TELEGRAM_TOKEN_COMPRESS }}
+  TG_API_ID: ${{ secrets.TG_API_ID }}
+  TG_API_HASH: ${{ secrets.TG_API_HASH }}
+permissions:
+  contents: read
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: setup
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg jq curl
+          mkdir -p /tmp/tgapi/work /tmp/inbox
+      - name: cache
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/bin/telegram-bot-api
+          key: botapi-bin-v1
+      - name: bot api
+        run: |
+          if [ ! -x /usr/local/bin/telegram-bot-api ]; then echo "bot api binary missing from cache"; exit 1; fi
+          nohup /usr/local/bin/telegram-bot-api --api-id="$TG_API_ID" --api-hash="$TG_API_HASH" --local --dir /tmp/tgapi --http-port 8081 > /tmp/botapi.log 2>&1 &
+          for i in $(seq 1 40); do
+            sleep 1
+            if curl -s -m 2 "http://localhost:8081/bot$COMPRESS_TOKEN/getMe" | jq -e '.ok == true' >/dev/null 2>&1; then echo "local server up after ${i}s"; exit 0; fi
+          done
+          echo "local server did not answer"; tail -20 /tmp/botapi.log; exit 1
+      - name: bot
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_TOKEN_COMPRESS }}
+          API_BASE: http://127.0.0.1:8081
+          TG_PREFIX_CONTAINER: /tmp/tgapi
+          TG_PREFIX_HOST: /tmp/tgapi
+          WORK_DIR: /tmp/tgapi/work
+          BOT_STATE: /tmp/compress-state.json
+          ALLOWED_CHAT_IDS: "5944470754,1030104024"
+          INBOX_DIR: /tmp/inbox
+          DISK_BUDGET_MB: "12000"
+          DISK_BASE_MB: "2500"
+          DISK_RESERVE_MB: "400"
+          WORK_FACTOR: "2.2"
+          UPLOAD_TIMEOUT: "1800"
+        run: python3 compress_bot.py
