@@ -32,12 +32,20 @@ jobs:
               except urllib.error.HTTPError as e:
                   return e.code, e.read()[:200]
               except Exception as e:
-                  return "EXC", repr(e)[:200]
-          print("put:", req("PUT", "diag-1", "hello-123"))
+                  return "EXC", repr(e)[:200].encode()
+          lines = []
+          lines.append("put: %r" % (req("PUT", "diag-1", "hello-123"),))
           time.sleep(3)
-          print("get:", req("GET", "diag-1"))
-          print("get-missing:", req("GET", "diag-none-1"))
-          print("put-chunk:", req("PUT", "diag-2", "A" * 1000))
+          lines.append("get: %r" % (req("GET", "diag-1"),))
+          lines.append("get-missing: %r" % (req("GET", "diag-none-1"),))
+          lines.append("put-chunk: %r" % (req("PUT", "diag-2", "A" * 1000),))
           time.sleep(3)
-          print("get-chunk:", req("GET", "diag-2")[0], len(req("GET", "diag-2")[1]))
+          st, got = req("GET", "diag-2")
+          lines.append("get-chunk: status=%r len=%d head=%r" % (st, len(got), got[:20]))
+          for l in lines:
+              print(l)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+              fh.write("## inbox diag\n")
+              for l in lines:
+                  fh.write("- " + l + "\n")
           PY
