@@ -6,7 +6,7 @@ name: compress
 # between runs is a few seconds.
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "*/10 * * * *"
   workflow_dispatch:
 concurrency:
   group: compress-bot
