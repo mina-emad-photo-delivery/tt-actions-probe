@@ -1,0 +1,43 @@
+name: inbox_diag
+# One-off: print the exact HTTP status and body for a plain PUT/GET on the
+# archiver Worker's /state store, to see why a read-back comes back empty.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+env:
+  INBOX_URL: https://ig-archiver.hollogollo9090-635.workers.dev
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: diag
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request, urllib.error
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          tok0 = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          r = urllib.request.Request(url + "&audience=compress-inbox", headers={"Authorization": "Bearer " + tok0})
+          tok = json.loads(urllib.request.urlopen(r, timeout=30).read())["value"]
+          base = os.environ["INBOX_URL"].rstrip("/")
+          def req(method, key, body=None):
+              data = body.encode() if body is not None else None
+              q = urllib.request.Request(base + "/state?key=" + key, data=data, method=method,
+                  headers={"x-state-key": tok, "User-Agent": "compress-bot/1.0", "Content-Type": "text/plain"})
+              try:
+                  with urllib.request.urlopen(q, timeout=60) as resp:
+                      return resp.status, resp.read()[:200]
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read()[:200]
+              except Exception as e:
+                  return "EXC", repr(e)[:200]
+          print("put:", req("PUT", "diag-1", "hello-123"))
+          time.sleep(3)
+          print("get:", req("GET", "diag-1"))
+          print("get-missing:", req("GET", "diag-none-1"))
+          print("put-chunk:", req("PUT", "diag-2", "A" * 1000))
+          time.sleep(3)
+          print("get-chunk:", req("GET", "diag-2")[0], len(req("GET", "diag-2")[1]))
+          PY
