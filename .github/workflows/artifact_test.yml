@@ -1,0 +1,37 @@
+name: artifact_test
+# Proves the inbox artifact steps from compress.yml: drop a fake dropped file in
+# /tmp/inbox, run the same name + upload steps, then check the run's artifacts.
+# Nothing is sent to any chat.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: fake drop
+        run: |
+          mkdir -p /tmp/inbox
+          head -c 200000 /dev/urandom > "/tmp/inbox/ÙÙÙ-ØªØ¬Ø±Ø¨Ø©-2027-01-02.zip"
+
+      - name: inbox artifact name
+        id: inboxname
+        if: always()
+        run: |
+          d=$(date -u +%Y-%m-%d)
+          f=$(ls -1 /tmp/inbox 2>/dev/null | head -1)
+          if [ -z "$f" ]; then n="inbox-$d"; else n="inbox-$d-$(printf '%s' "$f" | tr -d '\\/:<>|*?\"')"; fi
+          n=$(printf '%s' "$n" | cut -c1-200)
+          echo "name=$n" >> "$GITHUB_OUTPUT"
+          echo "artifact name: $n"
+
+      - name: inbox artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.inboxname.outputs.name }}
+          path: /tmp/inbox
+          if-no-files-found: ignore
+          retention-days: 90
