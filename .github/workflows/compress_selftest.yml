@@ -1,0 +1,56 @@
+name: compress_selftest
+# Offline proof for the compress bot: drives every command path with a mocked
+# Telegram API (nothing is sent to any chat), then generates a large video on
+# the runner and compresses it with the bot's own ffmpeg settings.
+on:
+  workflow_dispatch:
+    inputs:
+      bigtest:
+        description: "yes = also generate and compress a large test video"
+        required: false
+        default: "yes"
+      bigtest_seconds:
+        description: "length of the generated test video in seconds"
+        required: false
+        default: "1200"
+env:
+  COMPRESS_TOKEN: ${{ secrets.TELEGRAM_TOKEN_COMPRESS }}
+  TG_API_ID: ${{ secrets.TG_API_ID }}
+  TG_API_HASH: ${{ secrets.TG_API_HASH }}
+permissions:
+  contents: read
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: setup
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg jq curl
+      - name: cache
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/bin/telegram-bot-api
+          key: botapi-bin-v1
+      - name: bot api
+        run: |
+          if [ ! -x /usr/local/bin/telegram-bot-api ]; then echo "bot api binary missing from cache"; exit 1; fi
+          nohup /usr/local/bin/telegram-bot-api --api-id="$TG_API_ID" --api-hash="$TG_API_HASH" --local --dir=/tmp/tgapi --http-port=8081 > /tmp/botapi.log 2>&1 &
+          for i in $(seq 1 40); do
+            sleep 1
+            if curl -s -m 2 "http://localhost:8081/bot$COMPRESS_TOKEN/getMe" | jq -e '.ok == true' >/dev/null 2>&1; then echo "local server up after ${i}s"; exit 0; fi
+          done
+          echo "local server did not answer"; tail -20 /tmp/botapi.log; exit 1
+      - name: offline logic
+        env:
+          BIGTEST: ${{ github.event.inputs.bigtest || 'yes' }}
+          BIGTEST_SECONDS: ${{ github.event.inputs.bigtest_seconds || '1200' }}
+        run: python3 compress_selftest.py
+      - name: api sanity
+        run: |
+          echo "--- getMe ---"
+          curl -s -m 20 "http://localhost:8081/bot$COMPRESS_TOKEN/getMe" | jq -c '{ok, id:.result.id, username:.result.username}'
+          echo "--- webhook ---"
+          curl -s -m 20 "http://localhost:8081/bot$COMPRESS_TOKEN/getWebhookInfo" | jq -c '.result | {url, pending_update_count}'
