@@ -729,7 +729,9 @@ def inbox_put(key, text):
     url = "%s/state?key=%s" % (base, urllib.parse.quote(key))
     req = urllib.request.Request(url, data=text.encode("utf-8"), method="PUT",
                                  headers={"x-state-key": tok,
-                                          "Content-Type": "application/json"})
+                                          "Content-Type": "application/json",
+                                          "User-Agent": "compress-bot/1.0",
+                                          "Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
             return resp.status in (200, 201, 204)
