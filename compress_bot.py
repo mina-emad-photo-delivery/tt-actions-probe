@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+import urllib.parse
 import zipfile
 import queue
 
@@ -703,6 +704,73 @@ def incoming_path(file_path):
     return None
 
 
+def inbox_oidc_token():
+    """GitHub Actions OIDC token for the inbox Worker (no shared secret stored)."""
+    url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "").strip()
+    tok = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "").strip()
+    if not url or not tok:
+        return ""
+    try:
+        req = urllib.request.Request(url + "&audience=compress-inbox",
+                                     headers={"Authorization": "Bearer " + tok})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return (json.loads(resp.read().decode()) or {}).get("value") or ""
+    except Exception as e:
+        log("oidc token failed: %r" % e)
+        return ""
+
+
+def inbox_put(key, text):
+    """PUT one value into the inbox store (Worker /state, OIDC-authenticated)."""
+    base = os.environ.get("INBOX_URL", "").strip().rstrip("/")
+    tok = inbox_oidc_token()
+    if not base or not tok:
+        return False
+    url = "%s/state?key=%s" % (base, urllib.parse.quote(key))
+    req = urllib.request.Request(url, data=text.encode("utf-8"), method="PUT",
+                                 headers={"x-state-key": tok,
+                                          "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        return resp.status in (200, 201, 204)
+
+
+def inbox_upload(name, path):
+    """Store a dropped file in the bot's remote inbox (Cloudflare KV via Worker).
+
+    The runner is ephemeral, so a file saved only on disk is gone when the job
+    ends. The file is split into base64 chunks and stored under inb-<slug>-NN,
+    with inb-<slug>-m holding the manifest. Callers prove themselves with a
+    GitHub Actions OIDC token, so no shared secret is stored anywhere.
+    """
+    base = os.environ.get("INBOX_URL", "").strip().rstrip("/")
+    if not base:
+        return False
+    tok = inbox_oidc_token()
+    if not tok:
+        log("inbox upload skipped: no oidc token")
+        return False
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+        slug = __import__("hashlib").md5(("%s|%d" % (name, time.time())).encode()).hexdigest()[:10]
+        chunk = 200 * 1024
+        parts = 0
+        for i in range(0, len(data), chunk):
+            blob = __import__("base64").b64encode(data[i:i + chunk]).decode("ascii")
+            if not inbox_put("inb-%s-%03d" % (slug, parts), blob):
+                raise RuntimeError("chunk %d rejected" % parts)
+            parts += 1
+        manifest = {"name": name, "size": len(data), "parts": parts, "b64": True,
+                    "ts": int(time.time()), "sha": __import__("hashlib").md5(data).hexdigest()}
+        if not inbox_put("inb-%s-m" % slug, json.dumps(manifest)):
+            raise RuntimeError("manifest rejected")
+        log("inbox upload ok name=%s size=%s parts=%d slug=%s" % (name, human_size(len(data)), parts, slug))
+        return slug
+    except Exception as e:
+        log("inbox upload failed name=%s err=%r" % (name, e))
+        return False
+
+
 def handle_document_drop(chat_id, msg_id, doc):
     """Save a non-video document to INBOX_DIR and confirm to the sender."""
     fallback = "file-%s.bin" % (doc.get("file_unique_id") or int(time.time()))
@@ -716,9 +784,12 @@ def handle_document_drop(chat_id, msg_id, doc):
         src = incoming_path(fobj["file_path"])
         if src is None:
             src = fetch_input_file(fobj["file_path"])
-        dest = free_path(inbox_dir(), name)
-        shutil.move(src, dest)
-        size = os.path.getsize(dest)
+        size = os.path.getsize(src)
+        if inbox_upload(name, src):
+            dest = src
+        else:
+            dest = free_path(inbox_dir(), name)
+            shutil.move(src, dest)
     except Exception as e:
         log("document drop failed name=%s chat=%s: %r" % (name, chat_id, e))
         try:
