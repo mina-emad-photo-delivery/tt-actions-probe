@@ -1,0 +1,57 @@
+name: inbox_test
+# Proves the compress bot's durable inbox end to end on a runner: put a 500 KB
+# blob through the OIDC-authenticated Worker store, read the manifest and every
+# chunk back, reassemble and compare hashes. Nothing is sent to any chat.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+env:
+  INBOX_URL: https://ig-archiver.hollogollo9090-635.workers.dev
+  BOT_TOKEN: "123456:selftest"
+  WORK_DIR: /tmp/selftest/work
+  BOT_STATE: /tmp/selftest/state.json
+  ALLOWED_CHAT_IDS: "5944470754,1030104024"
+jobs:
+  roundtrip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: roundtrip
+        env:
+          BOT_TOKEN: "123456:selftest"
+          WORK_DIR: /tmp/selftest/work
+          BOT_STATE: /tmp/selftest/state.json
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json, os, sys, urllib.request
+          sys.path.insert(0, os.getcwd())
+          import compress_bot as cb
+          print('imported', hasattr(cb, 'inbox_upload'))
+          data = os.urandom(500 * 1024)
+          open("/tmp/blob.bin", "wb").write(data)
+          slug = cb.inbox_upload("test-500k.bin", "/tmp/blob.bin")
+          print("upload slug:", slug)
+          if not slug:
+              raise SystemExit("upload failed")
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          tok = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          req = urllib.request.Request(url + "&audience=compress-inbox", headers={"Authorization": "Bearer " + tok})
+          oidc = json.loads(urllib.request.urlopen(req, timeout=30).read())["value"]
+          base = os.environ["INBOX_URL"].rstrip("/")
+          def get(k):
+              r = urllib.request.Request(base + "/state?key=" + k, headers={"x-state-key": oidc, "User-Agent": "compress-bot/1.0"})
+              return urllib.request.urlopen(r, timeout=60).read()
+          man = json.loads(get("inb-%s-m" % slug).decode())
+          print("manifest:", json.dumps(man))
+          out = b"".join(base64.b64decode(get("inb-%s-%03d" % (slug, i)).decode()) for i in range(man["parts"]))
+          print("readback bytes:", len(out), "sha match:", hashlib.md5(out).hexdigest() == man["sha"])
+          bad = urllib.request.Request(base + "/state?key=inb-nope-m", headers={"x-state-key": "garbage", "User-Agent": "compress-bot/1.0"})
+          try:
+              urllib.request.urlopen(bad, timeout=20)
+              print("auth check: ACCEPTED garbage (BAD)")
+          except Exception as e:
+              print("auth check: rejected garbage ->", str(e)[:60])
+          PY
