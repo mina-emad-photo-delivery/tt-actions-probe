@@ -730,8 +730,16 @@ def inbox_put(key, text):
     req = urllib.request.Request(url, data=text.encode("utf-8"), method="PUT",
                                  headers={"x-state-key": tok,
                                           "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        return resp.status in (200, 201, 204)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            return resp.status in (200, 201, 204)
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read().decode("utf-8", "replace")[:200]
+        except Exception:
+            body = ""
+        log("inbox_put %s -> HTTP %s %s" % (key, e.code, body))
+        return False
 
 
 def inbox_upload(name, path):
