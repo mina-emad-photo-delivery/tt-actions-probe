@@ -1,0 +1,7 @@
+put: (200, b'ok')
+get: (200, b'ok')
+get-missing: (200, b'ok')
+put-big: (200, b'ok')
+get-big: status=200 len=2 head=b'ok'
+put-json: (200, b'ok')
+get-json: (200, b'ok')
