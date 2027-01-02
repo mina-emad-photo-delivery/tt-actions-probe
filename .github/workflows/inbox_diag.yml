@@ -1,10 +1,12 @@
 name: inbox_diag
 # One-off: print the exact HTTP status and body for a plain PUT/GET on the
 # archiver Worker's /state store, to see why a read-back comes back empty.
+# Results go to diag_result.txt in the repo (readable from the public API
+# without a signed-in browser) and to ::notice annotations.
 on:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
   id-token: write
 env:
   INBOX_URL: https://ig-archiver.hollogollo9090-635.workers.dev
@@ -13,6 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
       - name: diag
         run: |
           python3 - <<'PY'
@@ -28,24 +31,33 @@ jobs:
                   headers={"x-state-key": tok, "User-Agent": "compress-bot/1.0", "Content-Type": "text/plain"})
               try:
                   with urllib.request.urlopen(q, timeout=60) as resp:
-                      return resp.status, resp.read()[:200]
+                      return resp.status, resp.read()[:300]
               except urllib.error.HTTPError as e:
-                  return e.code, e.read()[:200]
+                  return e.code, e.read()[:300]
               except Exception as e:
-                  return "EXC", repr(e)[:200].encode()
+                  return "EXC", repr(e)[:300].encode()
           lines = []
           lines.append("put: %r" % (req("PUT", "diag-1", "hello-123"),))
           time.sleep(3)
           lines.append("get: %r" % (req("GET", "diag-1"),))
           lines.append("get-missing: %r" % (req("GET", "diag-none-1"),))
-          lines.append("put-chunk: %r" % (req("PUT", "diag-2", "A" * 1000),))
+          lines.append("put-big: %r" % (req("PUT", "diag-2", "A" * 1000),))
           time.sleep(3)
           st, got = req("GET", "diag-2")
-          lines.append("get-chunk: status=%r len=%d head=%r" % (st, len(got), got[:20]))
+          lines.append("get-big: status=%r len=%d head=%r" % (st, len(got), got[:20]))
+          lines.append("put-json: %r" % (req("PUT", "diag-3", json.dumps({"a": 1, "b": "x" * 50})),))
+          time.sleep(3)
+          lines.append("get-json: %r" % (req("GET", "diag-3"),))
           for l in lines:
               print(l)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
-              fh.write("## inbox diag\n")
-              for l in lines:
-                  fh.write("- " + l + "\n")
+              print("::notice::" + l)
+          with open("diag_result.txt", "w") as fh:
+              fh.write("\n".join(lines) + "\n")
           PY
+      - name: publish result
+        run: |
+          git config user.name "compress-diag"
+          git config user.email "compress-diag@users.noreply.github.com"
+          git add diag_result.txt
+          git commit -m "diag result" || true
+          git push || true
